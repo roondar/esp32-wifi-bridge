@@ -15,6 +15,10 @@ mod ha_discovery;
 mod management;
 #[cfg(feature = "management")]
 mod management_demux;
+#[cfg(feature = "management")]
+mod portal_dns;
+#[cfg(feature = "management")]
+mod provisioning;
 
 use esp_idf_svc::{hal::delay, timer::EspTaskTimerService};
 
@@ -45,11 +49,28 @@ fn main() {
     #[cfg(feature = "management")]
     let mut management = management::Services::start(Bridge::<Running>::client_mac());
 
+    #[cfg(feature = "management")]
+    let mut ever_connected = false;
+    #[cfg(feature = "management")]
+    let boot_time = clock.now();
+
     loop {
         running.poll_wifi(&clock);
         #[cfg(feature = "management")]
-        if let Some(services) = management.as_mut() {
-            services.poll(running.management_status());
+        {
+            let status = running.management_status();
+            if let Some(services) = management.as_mut() {
+                services.poll(status);
+            }
+            ever_connected |= status.connected;
+            if !ever_connected
+                && !config_store::trial()
+                && clock.now().saturating_sub(boot_time) >= core::time::Duration::from_secs(120)
+                && config_store::request_recovery().is_ok()
+            {
+                log::warn!("Initial Wi-Fi association failed; entering protected recovery");
+                provisioning::restart();
+            }
         }
         delay::FreeRtos::delay_ms(1000);
         running.report_tx_diagnostics();

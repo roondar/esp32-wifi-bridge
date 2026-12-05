@@ -293,7 +293,7 @@ fn http_server(
     Ok(server)
 }
 
-fn register_config(server: &mut EspHttpServer<'static>, token: &'static str) -> Result<(), String> {
+pub(crate) fn register_config(server: &mut EspHttpServer<'static>, token: &'static str) -> Result<(), String> {
     server
         .fn_handler("/api/config", Method::Get, move |req| {
             if !auth(req.header("Authorization"), token) {
@@ -536,10 +536,8 @@ pub struct Services {
 }
 impl Services {
     pub fn start(mac: [u8; 6]) -> Option<Self> {
-        if option_env!("RB_ALLOW_ISOLATED_HTTP") != Some("yes") {
-            return None;
-        }
-        let token = option_env!("RB_ADMIN_TOKEN")?;
+        // A provisioned configuration explicitly enables the isolated-LAN dashboard.
+        let token = config_store::admin()?;
         if token.len() < 32 {
             return None;
         }

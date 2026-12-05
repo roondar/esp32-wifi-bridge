@@ -2,11 +2,13 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use esp_idf_svc::{nvs::{EspDefaultNvs, EspDefaultNvsPartition}, sys};
 use once_cell::sync::OnceCell;
-use std::{sync::Mutex, thread, time::Duration};
+use std::{string::String, sync::Mutex, thread, time::Duration};
 
 use crate::config_model::{Settings, MAX_RECORD};
 
 static SETTINGS: OnceCell<Settings> = OnceCell::new();
+static ADMIN: OnceCell<String> = OnceCell::new();
+static RECOVERY: AtomicBool = AtomicBool::new(false);
 static STORE: OnceCell<Mutex<Store>> = OnceCell::new();
 static TRIAL: AtomicBool = AtomicBool::new(false);
 static STAGED: AtomicBool = AtomicBool::new(false);
@@ -25,8 +27,8 @@ fn read(nvs: &EspDefaultNvs, index: u8) -> Option<Settings> {
 }
 fn defaults() -> Settings {
     Settings {
-        ssid: env!("WIFI_SSID").into(),
-        wifi_password: env!("WIFI_PASS").into(),
+        ssid: option_env!("WIFI_SSID").unwrap_or("").into(),
+        wifi_password: option_env!("WIFI_PASS").unwrap_or("").into(),
         ip: option_env!("RB_IP").unwrap_or("").into(),
         mask: option_env!("RB_MASK").unwrap_or("").into(),
         gateway: option_env!("RB_GATEWAY").unwrap_or("").into(),
@@ -35,9 +37,57 @@ fn defaults() -> Settings {
         mqtt_password: option_env!("RB_MQTT_PASSWORD").unwrap_or("").into(),
     }
 }
+extern "C" {
+    fn rustbridge_boot_random(buffer: *mut u8, len: usize);
+}
+
+/// Called only before any radio or ADC is initialized.
+pub fn boot_secret() -> String {
+    let mut random = [0u8; 16];
+    // SAFETY: the C adapter enables the hardware entropy source before RF
+    // starts and writes exactly the length of the supplied buffer.
+    unsafe { rustbridge_boot_random(random.as_mut_ptr(), random.len()); }
+    random.iter().fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+fn load_admin(nvs: &EspDefaultNvs) -> Option<String> {
+    let mut buf = [0; 129];
+    if let Some(token) = nvs.get_str("admin", &mut buf).ok()? {
+        if token.len() >= 32 {
+            return Some(token.into());
+        }
+    }
+    let token = option_env!("RB_ADMIN_TOKEN")
+        .filter(|v| (32..=128).contains(&v.len()))
+        .map_or_else(boot_secret, String::from);
+    nvs.set_str("admin", &token).ok()?;
+    Some(token)
+}
+pub fn admin() -> Option<&'static str> {
+    ADMIN.get().map(String::as_str)
+}
+pub fn needs_setup() -> bool {
+    RECOVERY.load(Ordering::Acquire) || !current().valid()
+}
+pub fn request_recovery() -> Result<(), ()> {
+    let store = STORE.get().ok_or(())?.lock().map_err(|_| ())?;
+    if trial() || staged() {
+        return Err(());
+    }
+    store.nvs.set_u8("recovery", 1).map_err(|_| ())
+}
 pub fn init(partition: Option<&EspDefaultNvsPartition>) {
     let mut config = defaults();
     if let Some(nvs) = partition.and_then(|p| EspDefaultNvs::new(p.clone(), "rbconfig", true).ok()) {
+        if let Some(token) = load_admin(&nvs) {
+            let _ = ADMIN.set(token);
+        }
+        if nvs.get_u8("recovery").ok().flatten() == Some(1) && nvs.set_u8("recovery", 0).is_ok() {
+            RECOVERY.store(true, Ordering::Release);
+        }
         let active = nvs.get_u8("active").ok().flatten().filter(|v| *v <= 1).unwrap_or(0);
         if let Some(saved) = read(&nvs, active) {
             config = saved;

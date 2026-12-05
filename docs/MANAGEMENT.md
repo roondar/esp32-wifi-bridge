@@ -26,3 +26,5 @@ See [HOME_ASSISTANT.md](HOME_ASSISTANT.md) for automatic MQTT discovery, broker 
 ## Web configuration trial
 
 See [CONFIGURATION.md](CONFIGURATION.md). The initial bootstrap still needs private build-time settings. Subsequent Wi-Fi, IPv4 and MQTT changes can be staged from the authenticated dashboard, persisted in two NVS slots and confirmed after a test reboot. A consumed trial reverts on reset unless confirmed. Flash encryption and HTTPS remain pending.
+
+First boot provisioning and one-shot recovery AP are implemented experimentally; see [CONFIGURATION.md](CONFIGURATION.md). Generic builds can omit credentials. Previous notes describing bootstrap as build-time-only are superseded by this addition. No production deployment is claimed.

@@ -36,6 +36,8 @@ jobs:
           /tmp/bridge-ha-discovery-tests
           rustc +stable --edition=2021 --test src/config_model.rs -o /tmp/bridge-config-tests
           /tmp/bridge-config-tests
+          rustc +stable --edition=2021 --test src/portal_dns.rs -o /tmp/bridge-portal-dns-tests
+          /tmp/bridge-portal-dns-tests
           python3 scripts/check_ota_partitions.py partitions-4mb.csv
 
   rust-checks:
@@ -108,13 +110,8 @@ jobs:
     name: Experimental management build (unsigned)
     runs-on: ubuntu-24.04
     env:
-      WIFI_SSID: bridge-validation
-      WIFI_PASS: validation-only
-      RB_IP: 192.0.2.10
-      RB_MASK: 255.255.255.0
-      RB_GATEWAY: 192.0.2.1
-      RB_ADMIN_TOKEN: ci-dummy-token-not-for-production-12345
-      RB_ALLOW_ISOLATED_HTTP: 'yes'
+      WIFI_SSID: ''
+      WIFI_PASS: ''
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxml2

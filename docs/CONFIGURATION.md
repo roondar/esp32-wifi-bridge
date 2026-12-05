@@ -36,3 +36,7 @@ experimental build. The initial setup still requires private bootstrap Wi-Fi,
 management IP and token at build time. There is no first-boot captive portal or
 Improv Serial yet. No runtime changes to WPA3, CA, or admin token. No physical
 board validation or production deployment is claimed.
+
+## Generic first boot
+
+Management builds can omit all WIFI_* and RB_* variables. The ESP32 generates a per-device admin token in NVS and a new 128-bit WPA2 setup password before the radio starts, using the SDK hardware entropy source. Open the serial console at the firmware log baud rate to read them. Join RustBridge-XXXXXX and open http://192.168.4.1 if the captive prompt does not appear. The setup AP runs without Ethernet or the printer attached. The portal uses DHCP and local wildcard DNS, with no forwarding or Internet access. Save settings, rejoin the regular Wi-Fi, connect the printer, then confirm the trial using the serial admin token. If initial association fails for 120 seconds on a confirmed configuration, the bridge reboots into a one-shot recovery AP. A failed trial reverts instead. The recovery AP is not active alongside normal bridging. The management dashboard remains HTTP; use only a trusted isolated network. USB serial token retrieval, AP operation, NVS persistence, captive detection and recovery remain unvalidated on hardware.

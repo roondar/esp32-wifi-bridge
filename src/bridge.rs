@@ -150,6 +150,11 @@ impl Bridge<Idle> {
         #[cfg(feature = "management")]
         crate::config_store::init(nvs.as_ref());
 
+        #[cfg(feature = "management")]
+        if crate::config_store::needs_setup() {
+            crate::provisioning::run(peripherals.modem, sysloop, nvs);
+        }
+
         Self {
             state: Idle {
                 peripherals,
