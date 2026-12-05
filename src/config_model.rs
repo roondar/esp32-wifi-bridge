@@ -129,22 +129,50 @@ impl Settings {
             let (key, raw) = pair.split_once('=')?;
             let value = decode_form(raw)?;
             let bit = match key {
-                "ssid" => { next.ssid = value; 0 }
+                "ssid" => {
+                    next.ssid = value;
+                    0
+                }
                 "wifi_password" => {
-                    if !value.is_empty() { next.wifi_password = value; }
+                    if !value.is_empty() {
+                        next.wifi_password = value;
+                    }
                     1
                 }
-                "ip" => { next.ip = value; 2 }
-                "mask" => { next.mask = value; 3 }
-                "gateway" => { next.gateway = value; 4 }
-                "mqtt_uri" => { next.mqtt_uri = value; 5 }
-                "mqtt_user" => { next.mqtt_user = value; 6 }
-                "mqtt_password" => { replacement_mqtt = Some(value); 7 }
-                "clear_mqtt_password" => { clear_mqtt = value == "yes"; 8 }
+                "ip" => {
+                    next.ip = value;
+                    2
+                }
+                "mask" => {
+                    next.mask = value;
+                    3
+                }
+                "gateway" => {
+                    next.gateway = value;
+                    4
+                }
+                "mqtt_uri" => {
+                    next.mqtt_uri = value;
+                    5
+                }
+                "mqtt_user" => {
+                    next.mqtt_user = value;
+                    6
+                }
+                "mqtt_password" => {
+                    replacement_mqtt = Some(value);
+                    7
+                }
+                "clear_mqtt_password" => {
+                    clear_mqtt = value == "yes";
+                    8
+                }
                 _ => return None,
             };
             let flag = 1 << bit;
-            if seen & flag != 0 { return None; }
+            if seen & flag != 0 {
+                return None;
+            }
             seen |= flag;
         }
         if seen & 0xff != 0xff {
@@ -173,7 +201,10 @@ fn valid_broker(uri: &str) -> bool {
     if uri.len() > 160 {
         return false;
     }
-    let Some(address) = uri.strip_prefix("mqtt://").or_else(|| uri.strip_prefix("mqtts://")) else {
+    let Some(address) = uri
+        .strip_prefix("mqtt://")
+        .or_else(|| uri.strip_prefix("mqtts://"))
+    else {
         return false;
     };
     let (host, port) = match address.rsplit_once(':') {
@@ -181,7 +212,9 @@ fn valid_broker(uri: &str) -> bool {
         None => (address, Some(1883)),
     };
     !host.is_empty()
-        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         && port.is_some_and(|p| p != 0)
 }
 
@@ -237,13 +270,25 @@ mod tests {
     #[test]
     fn changed_broker_does_not_inherit_secret() {
         let form = FORM.replace("192.0.2.2%3A1883", "192.0.2.3%3A1883");
-        assert!(sample().apply_form(form.as_bytes()).unwrap().mqtt_password.is_empty());
+        assert!(sample()
+            .apply_form(form.as_bytes())
+            .unwrap()
+            .mqtt_password
+            .is_empty());
     }
     #[test]
     fn rejects_invalid_input() {
-        assert!(sample().apply_form(FORM.replace("255.255.255.0", "255.0.255.0").as_bytes()).is_none());
-        assert!(sample().apply_form(FORM.replace("New+Wi-Fi", "%00").as_bytes()).is_none());
-        assert!(sample().apply_form(format!("{FORM}&ssid=duplicate").as_bytes()).is_none());
-        assert!(sample().apply_form(FORM.replace("New+Wi-Fi", "%ZZ").as_bytes()).is_none());
+        assert!(sample()
+            .apply_form(FORM.replace("255.255.255.0", "255.0.255.0").as_bytes())
+            .is_none());
+        assert!(sample()
+            .apply_form(FORM.replace("New+Wi-Fi", "%00").as_bytes())
+            .is_none());
+        assert!(sample()
+            .apply_form(format!("{FORM}&ssid=duplicate").as_bytes())
+            .is_none());
+        assert!(sample()
+            .apply_form(FORM.replace("New+Wi-Fi", "%ZZ").as_bytes())
+            .is_none());
     }
 }

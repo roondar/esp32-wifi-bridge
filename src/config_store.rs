@@ -1,6 +1,9 @@
 //! Two NVS slots: consume an armed trial before use; commit only after confirmation.
 use core::sync::atomic::{AtomicBool, Ordering};
-use esp_idf_svc::{nvs::{EspDefaultNvs, EspDefaultNvsPartition}, sys};
+use esp_idf_svc::{
+    nvs::{EspDefaultNvs, EspDefaultNvsPartition},
+    sys,
+};
 use once_cell::sync::OnceCell;
 use std::{string::String, sync::Mutex, thread, time::Duration};
 
@@ -18,8 +21,12 @@ struct Store {
     active: u8,
     running: u8,
 }
-fn slot(index: u8) -> &'static str {
-    if index == 0 { "slot_a" } else { "slot_b" }
+const fn slot(index: u8) -> &'static str {
+    if index == 0 {
+        "slot_a"
+    } else {
+        "slot_b"
+    }
 }
 fn read(nvs: &EspDefaultNvs, index: u8) -> Option<Settings> {
     let mut buf = [0; MAX_RECORD];
@@ -46,7 +53,9 @@ pub fn boot_secret() -> String {
     let mut random = [0u8; 16];
     // SAFETY: the C adapter enables the hardware entropy source before RF
     // starts and writes exactly the length of the supplied buffer.
-    unsafe { rustbridge_boot_random(random.as_mut_ptr(), random.len()); }
+    unsafe {
+        rustbridge_boot_random(random.as_mut_ptr(), random.len());
+    }
     random.iter().fold(String::new(), |mut out, byte| {
         use std::fmt::Write as _;
         let _ = write!(out, "{byte:02x}");
@@ -81,14 +90,20 @@ pub fn request_recovery() -> Result<(), ()> {
 }
 pub fn init(partition: Option<&EspDefaultNvsPartition>) {
     let mut config = defaults();
-    if let Some(nvs) = partition.and_then(|p| EspDefaultNvs::new(p.clone(), "rbconfig", true).ok()) {
+    if let Some(nvs) = partition.and_then(|p| EspDefaultNvs::new(p.clone(), "rbconfig", true).ok())
+    {
         if let Some(token) = load_admin(&nvs) {
             let _ = ADMIN.set(token);
         }
         if nvs.get_u8("recovery").ok().flatten() == Some(1) && nvs.set_u8("recovery", 0).is_ok() {
             RECOVERY.store(true, Ordering::Release);
         }
-        let active = nvs.get_u8("active").ok().flatten().filter(|v| *v <= 1).unwrap_or(0);
+        let active = nvs
+            .get_u8("active")
+            .ok()
+            .flatten()
+            .filter(|v| *v <= 1)
+            .unwrap_or(0);
         if let Some(saved) = read(&nvs, active) {
             config = saved;
         }
@@ -108,21 +123,30 @@ pub fn init(partition: Option<&EspDefaultNvsPartition>) {
                 }
             }
         }
-        let _ = STORE.set(Mutex::new(Store { nvs, active, running }));
+        let _ = STORE.set(Mutex::new(Store {
+            nvs,
+            active,
+            running,
+        }));
     }
     let _ = SETTINGS.set(config);
     if trial() {
-        let result = thread::Builder::new().name("config-trial".into()).stack_size(4096).spawn(|| {
-            thread::sleep(Duration::from_mins(3));
-            if let Some(store) = STORE.get() {
-                if let Ok(_guard) = store.lock() {
-                    if trial() {
-                        restart();
+        let result = thread::Builder::new()
+            .name("config-trial".into())
+            .stack_size(4096)
+            .spawn(|| {
+                thread::sleep(Duration::from_mins(3));
+                if let Some(store) = STORE.get() {
+                    if let Ok(_guard) = store.lock() {
+                        if trial() {
+                            restart();
+                        }
                     }
                 }
-            }
-        });
-        if result.is_err() { restart(); }
+            });
+        if result.is_err() {
+            restart();
+        }
     }
 }
 fn restart() {
@@ -130,7 +154,9 @@ fn restart() {
     unsafe { sys::esp_restart() }
 }
 pub fn current() -> &'static Settings {
-    SETTINGS.get().expect("Configuration initialized before Wi-Fi")
+    SETTINGS
+        .get()
+        .expect("Configuration initialized before Wi-Fi")
 }
 pub fn trial() -> bool {
     TRIAL.load(Ordering::Acquire)
@@ -145,10 +171,14 @@ pub fn stage(next: &Settings) -> Result<(), ()> {
     }
     let target = 1 - store.active;
     // The active record remains untouched until the candidate is confirmed.
-    store.nvs.set_blob(slot(target), &next.encode()).map_err(|_| ())?;
+    store
+        .nvs
+        .set_blob(slot(target), &next.encode())
+        .map_err(|_| ())?;
     store.nvs.set_u8("pending", target + 1).map_err(|_| ())?;
     store.running = target;
     STAGED.store(true, Ordering::Release);
+    drop(store);
     Ok(())
 }
 pub fn confirm() -> Result<(), ()> {
@@ -160,5 +190,6 @@ pub fn confirm() -> Result<(), ()> {
     store.nvs.set_u8("active", running).map_err(|_| ())?;
     store.active = running;
     TRIAL.store(false, Ordering::Release);
+    drop(store);
     Ok(())
 }

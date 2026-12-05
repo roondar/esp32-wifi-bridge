@@ -35,8 +35,22 @@ pub fn reply(query: &[u8], out: &mut [u8; 512]) -> Option<usize> {
         return Some(end);
     }
     out[end..end + 16].copy_from_slice(&[
-        0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4,
-        PORTAL_IP[0], PORTAL_IP[1], PORTAL_IP[2], PORTAL_IP[3],
+        0xc0,
+        0x0c,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        PORTAL_IP[0],
+        PORTAL_IP[1],
+        PORTAL_IP[2],
+        PORTAL_IP[3],
     ]);
     Some(end + 16)
 }
@@ -44,7 +58,9 @@ pub fn reply(query: &[u8], out: &mut [u8; 512]) -> Option<usize> {
 #[cfg(all(test, not(target_os = "espidf")))]
 mod tests {
     use super::*;
-    const A: &[u8] = &[0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 0, 0, 1, 0, 1];
+    const A: &[u8] = &[
+        0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 0, 0, 1, 0, 1,
+    ];
 
     #[test]
     fn answers_a_and_not_aaaa() {

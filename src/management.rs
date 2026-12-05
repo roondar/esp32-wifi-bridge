@@ -25,7 +25,11 @@ use std::{
     thread,
 };
 
-use crate::{config_model::MAX_FORM, config_store, ha_discovery::{self, ENTITIES}};
+use crate::{
+    config_model::MAX_FORM,
+    config_store,
+    ha_discovery::{self, ENTITIES},
+};
 
 static IP: OnceCell<[u8; 4]> = OnceCell::new();
 static UPDATE_STAGED: AtomicBool = AtomicBool::new(false);
@@ -293,15 +297,25 @@ fn http_server(
     Ok(server)
 }
 
-pub(crate) fn register_config(server: &mut EspHttpServer<'static>, token: &'static str) -> Result<(), String> {
+pub fn register_config(
+    server: &mut EspHttpServer<'static>,
+    token: &'static str,
+) -> Result<(), String> {
     server
         .fn_handler("/api/config", Method::Get, move |req| {
             if !auth(req.header("Authorization"), token) {
                 req.into_status_response(401)?.write_all(b"Unauthorized")?;
                 return Ok::<(), esp_idf_svc::io::EspIOError>(());
             }
-            req.into_response(200, Some("OK"), &[("Content-Type", "application/x-www-form-urlencoded"), ("Cache-Control", "no-store")])?
-                .write_all(config_store::current().public_form().as_bytes())?;
+            req.into_response(
+                200,
+                Some("OK"),
+                &[
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                    ("Cache-Control", "no-store"),
+                ],
+            )?
+            .write_all(config_store::current().public_form().as_bytes())?;
             Ok(())
         })
         .map_err(|e| format!("{e:?}"))?;
@@ -316,7 +330,10 @@ pub(crate) fn register_config(server: &mut EspHttpServer<'static>, token: &'stat
                 return Ok(());
             }
             let len = req.header("Content-Length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-            if len == 0 || len > MAX_FORM || !req.header("Content-Type").is_some_and(|v| v == "application/x-www-form-urlencoded") {
+            if len == 0
+                || len > MAX_FORM
+                || req.header("Content-Type") != Some("application/x-www-form-urlencoded")
+            {
                 req.into_status_response(400)?.write_all(b"Invalid form")?;
                 return Ok(());
             }
@@ -354,11 +371,14 @@ pub(crate) fn register_config(server: &mut EspHttpServer<'static>, token: &'stat
                 return Ok::<(), esp_idf_svc::io::EspIOError>(());
             }
             if !config_store::trial() {
-                req.into_status_response(409)?.write_all(b"No configuration trial running")?;
+                req.into_status_response(409)?
+                    .write_all(b"No configuration trial running")?;
             } else if config_store::confirm().is_err() {
-                req.into_status_response(500)?.write_all(b"Could not confirm settings")?;
+                req.into_status_response(500)?
+                    .write_all(b"Could not confirm settings")?;
             } else {
-                req.into_ok_response()?.write_all(b"Configuration confirmed and saved")?;
+                req.into_ok_response()?
+                    .write_all(b"Configuration confirmed and saved")?;
             }
             Ok(())
         })
@@ -407,7 +427,8 @@ impl Mqtt {
         let config = MqttClientConfiguration {
             client_id: Some(&id),
             username: (!settings.mqtt_user.is_empty()).then_some(settings.mqtt_user.as_str()),
-            password: (!settings.mqtt_password.is_empty()).then_some(settings.mqtt_password.as_str()),
+            password: (!settings.mqtt_password.is_empty())
+                .then_some(settings.mqtt_password.as_str()),
             server_certificate: cert,
             skip_cert_common_name_check: false,
             reconnect_timeout: Some(Duration::from_secs(10)),

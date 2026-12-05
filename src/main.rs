@@ -65,7 +65,7 @@ fn main() {
             ever_connected |= status.connected;
             if !ever_connected
                 && !config_store::trial()
-                && clock.now().saturating_sub(boot_time) >= core::time::Duration::from_secs(120)
+                && clock.now().saturating_sub(boot_time) >= core::time::Duration::from_mins(2)
                 && config_store::request_recovery().is_ok()
             {
                 log::warn!("Initial Wi-Fi association failed; entering protected recovery");
