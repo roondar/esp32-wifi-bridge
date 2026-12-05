@@ -292,6 +292,7 @@ struct Mqtt {
     client: EspMqttClient<'static>,
     connected: Arc<AtomicBool>,
     refresh: Arc<AtomicBool>,
+    reconnect: Arc<AtomicBool>,
     discovery_cursor: usize,
     subscribed: bool,
     state_countdown: u8,
@@ -323,6 +324,8 @@ impl Mqtt {
         let refresh = Arc::new(AtomicBool::new(true));
         let state = Arc::clone(&connected);
         let refresh_event = Arc::clone(&refresh);
+        let reconnect = Arc::new(AtomicBool::new(true));
+        let reconnect_event = Arc::clone(&reconnect);
         let config = MqttClientConfiguration {
             client_id: Some(&id),
             username: option_env!("RB_MQTT_USER"),
@@ -344,6 +347,7 @@ impl Mqtt {
         };
         let client = EspMqttClient::new_cb(uri, &config, move |event| match event.payload() {
             EventPayload::Connected(_) => {
+                reconnect_event.store(true, Ordering::Release);
                 refresh_event.store(true, Ordering::Release);
                 state.store(true, Ordering::Release);
             }
@@ -362,6 +366,7 @@ impl Mqtt {
             client,
             connected,
             refresh,
+            reconnect,
             discovery_cursor: 0,
             subscribed: false,
             state_countdown: 0,
@@ -373,9 +378,11 @@ impl Mqtt {
             self.subscribed = false;
             return;
         }
+        if self.reconnect.swap(false, Ordering::AcqRel) {
+            self.subscribed = false;
+        }
         if self.refresh.swap(false, Ordering::AcqRel) {
             self.discovery_cursor = 0;
-            self.subscribed = false;
             self.state_countdown = 0;
         }
         if !self.subscribed {
