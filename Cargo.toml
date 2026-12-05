@@ -31,6 +31,7 @@ default = ["std", "esp-idf-svc/native"]
 
 std = ["alloc", "esp-idf-svc/binstart", "esp-idf-svc/std"]
 alloc = ["esp-idf-svc/alloc"]
+management = ["std"]
 
 [dependencies]
 log = { version = "0.4", default-features = false, features = ["release_max_level_warn"] }
@@ -49,3 +50,7 @@ remote_component = { name = "espressif/lan87xx", git = "https://github.com/espre
 
 [[package.metadata.esp-idf-sys.extra_components]]
 component_dirs = ["components/wifi_init"]
+
+# ESP-IDF 6 ships MQTT separately. Resolve and lock this component before release.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/mqtt", version = "1.*" }

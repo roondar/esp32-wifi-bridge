@@ -1,0 +1,56 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RustBridge</title>
+<style>body{font:16px system-ui;background:#101820;color:#eef4f7;max-width:760px;margin:2rem auto;padding:0 16px}section{border:1px solid #536576;border-radius:12px;padding:18px;margin:14px 0;background:#17242f}h1{font-size:28px}h2{font-size:18px}button,input{font:inherit;padding:10px;border-radius:7px;border:1px solid #64748b}button{background:#deebf4;color:#14222c;cursor:pointer;margin:4px}button:disabled{opacity:.5}input{background:#111c25;color:inherit;max-width:100%;box-sizing:border-box}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt{color:#aabfce}dd{margin:0;text-align:right}progress{width:100%}#message{white-space:pre-wrap;overflow-wrap:anywhere}fieldset{border:0;padding:0;min-width:0}fieldset label{display:block;margin:10px 0;color:#aabfce}fieldset label input:not([type=checkbox]){display:block;width:100%;margin-top:5px}#config-message{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h1>RustBridge</h1><p>WT32-ETH01 · Transparent bridge · Experimental</p>
+<section><h2>Authentication</h2><input id="token" type="password" placeholder="Admin token" autocomplete="off"><button id="refresh">Connect / refresh</button><p>Use only on an isolated maintenance network. Credentials stay in this page.</p></section>
+<section><h2>Device status</h2><dl id="status"></dl></section>
+<section><h2>Configuration</h2><p>Changes are staged in flash. Reboot to test, then confirm within three minutes or the previous configuration returns. Keep the printer connected.</p>
+<form id="settings"><fieldset id="fields" disabled><legend>Wi-Fi and network</legend>
+<label>Wi-Fi SSID<input name="ssid" required maxlength="32"></label>
+<label>Wi-Fi password<input name="wifi_password" type="password" maxlength="63" autocomplete="new-password" placeholder="Leave blank to keep"></label>
+<label>Management IPv4<input name="ip" required placeholder="192.168.1.60"></label>
+<label>Subnet mask<input name="mask" required placeholder="255.255.255.0"></label>
+<label>Gateway<input name="gateway" required></label>
+<h3>MQTT / Home Assistant</h3>
+<label>Broker URI<input name="mqtt_uri" maxlength="160" placeholder="mqtt://192.168.1.2:1883"></label>
+<label>Username<input name="mqtt_user" maxlength="128"></label>
+<label>Password<input name="mqtt_password" type="password" maxlength="128" autocomplete="new-password" placeholder="Leave blank to keep"></label>
+<label><input name="clear_mqtt_password" type="checkbox" value="yes"> Clear MQTT password</label>
+<p>Empty broker disables MQTT. Use a numeric broker address for now. TLS requires a trusted CA in the build. Discovery is automatic.</p><button type="submit">Save configuration</button></fieldset></form>
+<button id="config-confirm" disabled>Confirm tested configuration</button><p id="config-message" role="status"></p></section>
+<section><h2>Firmware update</h2><p>Only trusted signed application images. Keep a serial recovery backup. After reboot, verify printing and scanning before confirming the image within 180 seconds.</p><input id="file" type="file" accept=".bin,application/octet-stream"><button id="upload" disabled>Upload signed firmware</button><progress id="progress" value="0" max="100"></progress><button id="reboot" disabled>Reboot</button><button id="confirm" disabled>Confirm running image</button><p id="message" role="status"></p></section>
+<script>
+const el=id=>document.getElementById(id);
+const headers=()=>({Authorization:'Bearer '+el('token').value});
+const message=t=>el('message').textContent=t;
+async function refresh(){try{const r=await fetch('/api/status',{headers:headers(),cache:'no-store'});if(!r.ok)throw Error('Authentication or connection failed');const d=await r.json();el('status').replaceChildren();for(const [k,v] of Object.entries(d)){const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=k.replaceAll('_',' ');b.textContent=v??'—';el('status').append(a,b)}el('upload').disabled=!d.ota_enabled||d.update_staged||d.pending_verify||d.config_trial||d.config_staged;el('fields').disabled=d.config_trial||d.config_staged||d.update_staged||d.pending_verify;el('config-confirm').disabled=!d.config_trial;el('reboot').disabled=false;el('confirm').disabled=!d.pending_verify;message('Connected')}catch(e){message(e.message);for(const id of ['upload','reboot','confirm','fields','config-confirm'])el(id).disabled=true}}
+const configMessage=t=>el('config-message').textContent=t;
+async function loadConfig(){
+  try{
+    const r=await fetch('/api/config',{headers:headers(),cache:'no-store'});
+    if(!r.ok)throw Error('Configuration unavailable');
+    const data=new URLSearchParams(await r.text());
+    for(const [key,value] of data){const input=el('settings').elements.namedItem(key);if(input)input.value=value}
+    el('settings').elements.wifi_password.value='';el('settings').elements.mqtt_password.value='';
+    el('settings').elements.clear_mqtt_password.checked=false;
+  }catch(e){el('fields').disabled=true;configMessage(e.message)}
+}
+el('refresh').onclick=async()=>{await refresh();await loadConfig()};
+el('settings').onsubmit=async e=>{
+  e.preventDefault();
+  if(!confirm('Stage these settings? After reboot reconnect at the new IP and confirm within 180 seconds.'))return;
+  try{
+    const body=new URLSearchParams(new FormData(el('settings')));
+    const r=await fetch('/api/config',{method:'POST',headers:{...headers(),'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()});
+    const result=await r.text();configMessage(result);
+    if(r.ok){el('settings').elements.wifi_password.value='';el('settings').elements.mqtt_password.value='';await refresh()}
+  }catch(err){configMessage(err.message)}
+};
+el('config-confirm').onclick=async()=>{
+  if(!confirm('Wi-Fi, printing, scanning and MQTT tested?'))return;
+  try{const r=await fetch('/api/config/confirm',{method:'POST',headers:headers()});configMessage(await r.text());await refresh()}catch(e){configMessage(e.message)}
+};
+el('upload').onclick=()=>{const f=el('file').files[0];if(!f||!confirm('Stage this signed application image?'))return;el('upload').disabled=true;const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('Authorization',headers().Authorization);x.setRequestHeader('Content-Type','application/octet-stream');x.upload.onprogress=e=>{if(e.lengthComputable)el('progress').value=100*e.loaded/e.total};x.onload=()=>{message(x.responseText);refresh()};x.onerror=()=>{message('Upload interrupted');refresh()};x.send(f)};
+async function post(path){try{const r=await fetch(path,{method:'POST',headers:headers()});message(await r.text());if(path!='/api/reboot')refresh()}catch(e){message(e.message)}}
+el('reboot').onclick=()=>{if(confirm('Reboot RustBridge now?'))post('/api/reboot')};
+el('confirm').onclick=()=>{if(confirm('Printing and scanning have been verified?'))post('/api/ota/confirm')};
+</script></html>

@@ -10,32 +10,48 @@ use core::{
 
 use esp_idf_svc::{
     eth::{EthDriver, RmiiClockConfig, RmiiEth, RmiiEthChipset},
-    eventloop::EspSystemEventLoop,
+    eventloop::{EspSystemEventLoop, EspSystemSubscription},
     hal::{delay::FreeRtos, modem::Modem, peripherals::Peripherals},
     handle::RawHandle,
     nvs::EspDefaultNvsPartition,
     sys::{self, esp, esp_err_t, ESP_OK},
     timer::EspTaskTimerService,
-    wifi::{AuthMethod, ClientConfiguration, Configuration, WifiDeviceId, WifiDriver},
+    wifi::{AuthMethod, ClientConfiguration, Configuration, WifiDeviceId, WifiDriver, WifiEvent},
 };
 
 use once_cell::sync::OnceCell;
 
 use crate::callback_gate::CallbackGate;
 use crate::tx_diagnostics::{EthernetTxCounters, WifiTxCounters};
+use crate::wifi_reconnect::{StationLink, WifiReconnect};
 
-// ESP-IDF Wi-Fi and Peripherals::take() are singletons. Callbacks use only these
-// static gates and the C Ethernet handle, never a pointer/reference to a Rust driver.
+// ESP-IDF Wi-Fi and Peripherals::take() are singletons. Callbacks use static
+// state and the C Ethernet handle, independent of the Rust driver values.
 static TO_WIFI: CallbackGate = CallbackGate::new();
 static TO_ETH: CallbackGate = CallbackGate::new();
 static ETH_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CLIENT_MAC: OnceCell<[u8; 6]> = OnceCell::new();
 static ETH_TX: EthernetTxCounters = EthernetTxCounters::new();
 static WIFI_TX: WifiTxCounters = WifiTxCounters::new();
+static STATION_LINK: StationLink = StationLink::new();
 
+#[cfg(not(feature = "management"))]
 const SSID: &str = env!("WIFI_SSID");
+#[cfg(not(feature = "management"))]
 const PASS: &str = env!("WIFI_PASS");
 const AUTH: AuthMethod = AuthMethod::WPA2Personal;
+
+fn wifi_credentials() -> (&'static str, &'static str) {
+    #[cfg(feature = "management")]
+    {
+        let config = crate::config_store::current();
+        (&config.ssid, &config.wifi_password)
+    }
+    #[cfg(not(feature = "management"))]
+    {
+        (SSID, PASS)
+    }
+}
 
 /// Wi-Fi to Ethernet Bridge State Machine
 pub struct Bridge<S> {
@@ -73,6 +89,7 @@ pub struct EthReady {
 /// In this state, Wi-Fi is ready to be transitioned into the [`Running`] state.
 /// Notably, the Wi-Fi `Sta` MAC has been set to `client_mac`.
 pub struct WifiReady {
+    wifi_events: EspSystemSubscription<'static>,
     eth: EthDriver<'static, RmiiEth>,
     wifi: WifiDriver<'static>,
 }
@@ -82,8 +99,11 @@ pub struct WifiReady {
 /// Owns both drivers. Drop closes and drains forwarding before destroying Wi-Fi,
 /// then Ethernet (field order). See `SAFETY.md` for the callback/ESP-IDF contracts.
 pub struct Running {
+    // Unregister the station event observer before WifiDriver drops.
+    _wifi_events: EspSystemSubscription<'static>,
     wifi: WifiDriver<'static>,
     eth: EthDriver<'static, RmiiEth>,
+    reconnect: WifiReconnect,
 }
 
 impl Drop for Running {
@@ -127,6 +147,13 @@ impl Bridge<Idle> {
         let peripherals = Peripherals::take().expect("Failed to take peripherals!");
         let sysloop = EspSystemEventLoop::take().expect("Failed to take sysloop!");
         let nvs = EspDefaultNvsPartition::take().ok();
+        #[cfg(feature = "management")]
+        crate::config_store::init(nvs.as_ref());
+
+        #[cfg(feature = "management")]
+        if crate::config_store::needs_setup() {
+            crate::provisioning::run(peripherals.modem, sysloop, nvs);
+        }
 
         Self {
             state: Idle {
@@ -199,10 +226,11 @@ impl From<Bridge<EthReady>> for Bridge<WifiReady> {
         let mut wifi = WifiDriver::new(val.state.modem, val.state.sysloop.clone(), val.state.nvs)
             .expect("Failed to init WifiDriver!");
 
+        let (ssid, password) = wifi_credentials();
         let wifi_config = Configuration::Client(ClientConfiguration {
-            ssid: SSID.try_into().unwrap(),
+            ssid: ssid.try_into().unwrap(),
             auth_method: AUTH,
-            password: PASS.try_into().unwrap(),
+            password: password.try_into().unwrap(),
             ..Default::default()
         });
 
@@ -213,8 +241,20 @@ impl From<Bridge<EthReady>> for Bridge<WifiReady> {
         wifi.set_mac(WifiDeviceId::Sta, val.state.client_mac)
             .expect("Failed to set Wi-Fi MAC!");
 
+        let wifi_events = val
+            .state
+            .sysloop
+            .subscribe::<WifiEvent, _>(|event| match event {
+                WifiEvent::StaConnected(_) => STATION_LINK.set_associated(true),
+                WifiEvent::StaDisconnected(_) => STATION_LINK.set_associated(false),
+                WifiEvent::StaStopped => STATION_LINK.disable(),
+                _ => (),
+            })
+            .expect("Failed to subscribe to Wi-Fi station events!");
+
         Self {
             state: WifiReady {
+                wifi_events,
                 eth: val.state.eth,
                 wifi,
             },
@@ -230,14 +270,17 @@ impl From<Bridge<WifiReady>> for Bridge<Running> {
         // Establish teardown ownership before registration or any fallible start.
         // Gates stay closed throughout fallible driver initialization.
         let mut running = Running {
+            _wifi_events: val.state.wifi_events,
             wifi: val.state.wifi,
             eth: val.state.eth,
+            reconnect: WifiReconnect::new(),
         };
 
+        let (ssid, password) = wifi_credentials();
         let wifi_config = Configuration::Client(ClientConfiguration {
-            ssid: SSID.try_into().unwrap(),
+            ssid: ssid.try_into().unwrap(),
             auth_method: AUTH,
-            password: PASS.try_into().unwrap(),
+            password: password.try_into().unwrap(),
             ..Default::default()
         });
 
@@ -260,7 +303,6 @@ impl From<Bridge<WifiReady>> for Bridge<Running> {
 
         running.wifi.start().expect("Failed to start Wi-Fi!");
         running.eth.start().expect("Failed to start Ethernet!");
-        running.wifi.connect().expect("Failed to connect to Wi-Fi!");
 
         // Release/acquire admission publishes the handle only after both drivers
         // are owned and started. Neither callback accesses the Rust driver values.
@@ -272,6 +314,56 @@ impl From<Bridge<WifiReady>> for Bridge<Running> {
 }
 
 impl Bridge<Running> {
+    #[cfg(feature = "management")]
+    pub fn client_mac() -> [u8; 6] {
+        *CLIENT_MAC.get().expect("Client MAC learned")
+    }
+
+    #[cfg(feature = "management")]
+    pub fn management_status(&self) -> crate::management::Status {
+        let connected = STATION_LINK.state() == crate::wifi_reconnect::StationState::Connected;
+        let mut ap = sys::wifi_ap_record_t::default();
+        // SAFETY: the live Wi-Fi driver is owned by Running; ap is writable.
+        let rssi = if connected && unsafe { sys::esp_wifi_sta_get_ap_info(&raw mut ap) } == ESP_OK {
+            Some(ap.rssi)
+        } else {
+            None
+        };
+        crate::management::Status {
+            connected,
+            ethernet: self.state.eth.is_connected().unwrap_or(false),
+            rssi,
+        }
+    }
+
+    pub fn poll_wifi(&mut self, clock: &EspTaskTimerService) {
+        if !self
+            .state
+            .reconnect
+            .begin_attempt(&STATION_LINK, clock.now())
+        {
+            return;
+        }
+
+        let result = self.state.wifi.connect();
+        self.state.reconnect.attempt_returned(clock.now());
+        if let Err(error) = result {
+            match error.code() {
+                sys::ESP_ERR_WIFI_NOT_INIT
+                | sys::ESP_ERR_WIFI_NOT_STARTED
+                | sys::ESP_ERR_WIFI_MODE
+                | sys::ESP_ERR_WIFI_SSID => {
+                    STATION_LINK.disable();
+                    log::warn!("Wi-Fi connect unavailable: {error}");
+                }
+                _ => {
+                    STATION_LINK.connect_rejected();
+                    log::warn!("Wi-Fi connect request failed: {error}");
+                }
+            }
+        }
+    }
+
     pub fn report_tx_diagnostics(&self) {
         let link = match self.state.eth.is_connected() {
             Ok(true) => "up",
@@ -280,10 +372,11 @@ impl Bridge<Running> {
         };
         let eth = ETH_TX.take_interval();
         let wifi = WIFI_TX.take_interval();
+        let station = STATION_LINK.state();
         log::warn!(
             target: "bridge.tx",
             "eth link={link} attempts={} ok={} no_mem={} link_down={} other={} gate={} \
-             no_mem_len_buckets={:?} no_mem_len_min_max={:?} | wifi attempts={} ok={} failed={} gate={}",
+             no_mem_len_buckets={:?} no_mem_len_min_max={:?} | wifi sta={station:?} attempts={} ok={} failed={} gate={}",
             eth.attempts(), eth.ok, eth.no_mem(), eth.link_down, eth.other, eth.gate,
             eth.no_mem_len_buckets, ETH_TX.no_mem_len_range(),
             wifi.attempts(), wifi.ok, wifi.failed, wifi.gate,
@@ -330,6 +423,21 @@ pub unsafe extern "C" fn forward_to_wifi(
 }
 
 unsafe extern "C" fn forward_to_eth(buf: *mut c_void, len: u16, eb: *mut c_void) -> esp_err_t {
+    #[cfg(feature = "management")]
+    if let Some(ip) = crate::management::management_ip() {
+        if !buf.is_null() && len >= 14 {
+            // SAFETY: the SDK supplies a readable buffer for the callback lifetime.
+            let frame = unsafe { core::slice::from_raw_parts(buf.cast::<u8>(), usize::from(len)) };
+            if crate::management_demux::is_management(frame, ip) {
+                // SAFETY: the adapter copies the data before returning. Release eb exactly once.
+                unsafe {
+                    crate::management::enqueue_rx(buf, usize::from(len));
+                    sys::esp_wifi_internal_free_rx_buffer(eb);
+                }
+                return ESP_OK;
+            }
+        }
+    }
     let guard = TO_ETH.try_enter();
     if guard.is_some() {
         // SAFETY: ESP-IDF supplies a valid RX buffer of len bytes. Admission
@@ -388,4 +496,29 @@ fn mac2str(mac: [u8; 6]) -> String {
         "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
     )
+}
+
+#[cfg(feature = "management")]
+#[no_mangle]
+/// Serialize management traffic with the existing raw station TX callback.
+/// SAFETY: ESP-NETIF passes a readable frame for this synchronous call.
+pub unsafe extern "C" fn rustbridge_management_tx(buf: *mut c_void, len: usize) -> esp_err_t {
+    let Ok(len) = u16::try_from(len) else {
+        return sys::ESP_ERR_INVALID_ARG;
+    };
+    if buf.is_null() || len < 14 {
+        return sys::ESP_ERR_INVALID_ARG;
+    }
+    let Some(_guard) = TO_WIFI.try_enter() else {
+        return sys::ESP_ERR_INVALID_STATE;
+    };
+    // SAFETY: the forwarding gate ensures a live Wi-Fi driver and serialized TX.
+    unsafe { sys::esp_wifi_internal_tx(WifiDeviceId::Sta.into(), buf, len) }
+}
+
+#[cfg(not(feature = "management"))]
+#[no_mangle]
+/// Link-safe disabled-management stub. No network service can transmit through it.
+pub extern "C" fn rustbridge_management_tx(_buf: *mut c_void, _len: usize) -> esp_err_t {
+    sys::ESP_ERR_NOT_SUPPORTED
 }

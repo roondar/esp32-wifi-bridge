@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RustBridge USB Installer</title>
+  <style>
+    body { font: 16px system-ui; max-width: 700px; margin: 3rem auto; padding: 0 1rem; color: #eef4f7; background: #101820; }
+    section { border: 1px solid #536576; border-radius: 12px; padding: 1.25rem; margin: 1rem 0; }
+    button { font: inherit; padding: .8rem 1rem; border: 0; border-radius: .5rem; cursor: pointer; }
+    a { color: #a9d8ff; }
+  </style>
+  <script type="module" src="./vendor/install-button.js"></script>
+</head>
+<body>
+  <h1>RustBridge USB Installer</h1>
+  <p>Experimental · WT32-ETH01 · ESP32 · 4 MiB minimum</p>
+  <section>
+    <h2>Before flashing</h2>
+    <p>Only use a locally built, reviewed image for the exact board. Back up the entire flash first. A full installation replaces the partition layout and may erase existing settings. Do not use CI validation images, which contain dummy credentials.</p>
+    <p>Use Chrome or Edge on a desktop computer and a 3.3 V logic USB-to-UART adapter. Connect TX to RX, RX to TX, and ground to ground. Power the board correctly. Hold GPIO0 low during reset to enter the serial bootloader, then release it and reset after installation.</p>
+    <label><input id="ack" type="checkbox"> I verified the board, flash size, image and backup.</label>
+  </section>
+  <section id="install" hidden>
+    <h2>Connect and install</h2>
+    <esp-web-install-button manifest="./manifest.json">
+      <button slot="activate">Connect &amp; install RustBridge</button>
+      <span slot="unsupported">This browser does not support Web Serial.</span>
+      <span slot="not-allowed">Open this page via HTTPS or localhost.</span>
+    </esp-web-install-button>
+    <p>After flashing, reset the board in normal boot mode. Wi-Fi setup is not yet supported through Improv Serial.</p>
+  </section>
+  <script>
+    document.getElementById("ack").addEventListener("change", (event) => {
+      document.getElementById("install").hidden = !event.target.checked;
+    });
+  </script>
+</body>
+</html>
