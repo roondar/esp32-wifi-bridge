@@ -14,7 +14,8 @@ pub fn is_management(frame: &[u8], ip: [u8; 4]) -> bool {
             ihl >= 20 && length >= ihl && length <= payload.len() && payload[16..20] == ip
         }
         0x0806 => {
-            payload.len() >= 28 && payload[..6] == [0, 1, 8, 0, 6, 4]
+            payload.len() >= 28
+                && payload[..6] == [0, 1, 8, 0, 6, 4]
                 && matches!(u16::from_be_bytes([payload[6], payload[7]]), 1 | 2)
                 && payload[24..28] == ip
         }
@@ -22,7 +23,7 @@ pub fn is_management(frame: &[u8], ip: [u8; 4]) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "espidf")))]
 mod tests {
     use super::*;
     const IP: [u8; 4] = [192, 168, 1, 60];

@@ -37,7 +37,7 @@ fn main() {
     let clock = EspTaskTimerService::new().expect("Failed to initialize monotonic clock!");
 
     #[cfg(feature = "management")]
-    let mut management = management::Services::start(running.client_mac());
+    let mut management = management::Services::start(Bridge::<Running>::client_mac());
 
     loop {
         running.poll_wifi(&clock);
