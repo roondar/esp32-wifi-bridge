@@ -32,6 +32,8 @@ jobs:
           /tmp/bridge-wifi-reconnect-tests
           rustc +stable --edition=2021 --test src/management_demux.rs -o /tmp/bridge-management-demux-tests
           /tmp/bridge-management-demux-tests
+          rustc +stable --edition=2021 --test src/ha_discovery.rs -o /tmp/bridge-ha-discovery-tests
+          /tmp/bridge-ha-discovery-tests
           python3 scripts/check_ota_partitions.py partitions-4mb.csv
 
   rust-checks:

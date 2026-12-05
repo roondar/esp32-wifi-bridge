@@ -20,10 +20,12 @@ use once_cell::sync::OnceCell;
 use std::{
     format,
     net::Ipv4Addr,
-    string::String,
+    string::{String, ToString},
     sync::{Arc, Mutex},
     thread,
 };
+
+use crate::ha_discovery::{self, ENTITIES};
 
 static IP: OnceCell<[u8; 4]> = OnceCell::new();
 static UPDATE_STAGED: AtomicBool = AtomicBool::new(false);
@@ -89,8 +91,9 @@ fn status_json(status: Status) -> String {
     let rssi = status
         .rssi
         .map_or_else(|| String::from("null"), |v| format!("{v}"));
+    let ip = management_ip().map_or_else(String::new, |ip| Ipv4Addr::from(ip).to_string());
     format!(
-        r#"{{"version":"{VERSION}","wifi_connected":{},"ethernet_link":{},"rssi_dbm":{rssi},"free_heap_bytes":{heap},"uptime_seconds":{uptime},"ota_enabled":{},"update_staged":{},"pending_verify":{}}}"#,
+        r#"{{"version":"{VERSION}","management_ip":"{ip}","wifi_connected":{},"ethernet_link":{},"rssi_dbm":{rssi},"free_heap_bytes":{heap},"uptime_seconds":{uptime},"ota_enabled":{},"update_staged":{},"pending_verify":{}}}"#,
         status.connected,
         status.ethernet,
         ota_policy(),
@@ -288,7 +291,10 @@ fn http_server(
 struct Mqtt {
     client: EspMqttClient<'static>,
     connected: Arc<AtomicBool>,
-    announced: bool,
+    refresh: Arc<AtomicBool>,
+    discovery_cursor: usize,
+    subscribed: bool,
+    state_countdown: u8,
     id: String,
 }
 impl Mqtt {
@@ -311,13 +317,12 @@ impl Mqtt {
         if unsafe { sys::esp_efuse_mac_get_default(mac.as_mut_ptr()) } != sys::ESP_OK {
             return None;
         }
-        let id = format!(
-            "rustbridge_{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-        );
-        let availability = format!("rustbridge/{id}/availability");
+        let id = ha_discovery::device_id(mac);
+        let availability = ha_discovery::availability_topic(&id);
         let connected = Arc::new(AtomicBool::new(false));
+        let refresh = Arc::new(AtomicBool::new(true));
         let state = Arc::clone(&connected);
+        let refresh_event = Arc::clone(&refresh);
         let config = MqttClientConfiguration {
             client_id: Some(&id),
             username: option_env!("RB_MQTT_USER"),
@@ -338,67 +343,103 @@ impl Mqtt {
             ..Default::default()
         };
         let client = EspMqttClient::new_cb(uri, &config, move |event| match event.payload() {
-            EventPayload::Connected(_) => state.store(true, Ordering::Release),
+            EventPayload::Connected(_) => {
+                refresh_event.store(true, Ordering::Release);
+                state.store(true, Ordering::Release);
+            }
             EventPayload::Disconnected | EventPayload::Error(_) => {
                 state.store(false, Ordering::Release)
             }
+            EventPayload::Received {
+                topic: Some(ha_discovery::BIRTH_TOPIC),
+                data: b"online",
+                ..
+            } => refresh_event.store(true, Ordering::Release),
             _ => {}
         })
         .ok()?;
         Some(Self {
             client,
             connected,
-            announced: false,
+            refresh,
+            discovery_cursor: 0,
+            subscribed: false,
+            state_countdown: 0,
             id,
         })
     }
-    fn publish(&mut self, status: Status) {
+    fn poll(&mut self, status: Status) {
         if !self.connected.load(Ordering::Acquire) {
-            self.announced = false;
+            self.subscribed = false;
             return;
         }
-        let base = format!("rustbridge/{}", self.id);
-        let state = format!("{base}/state");
-        let avail = format!("{base}/availability");
-        if !self.announced {
-            for (key, name, unit) in [
-                ("rssi_dbm", "Wi-Fi RSSI", "dBm"),
-                ("uptime_seconds", "Uptime", "s"),
-                ("free_heap_bytes", "Free heap", "B"),
-                ("ethernet_link", "Ethernet link", ""),
-                ("version", "Firmware version", ""),
-            ] {
-                let topic = format!("homeassistant/sensor/{}/{key}/config", self.id);
-                let unit_json = if unit.is_empty() {
-                    String::new()
-                } else {
-                    format!(",\"unit_of_measurement\":\"{unit}\"")
-                };
-                let payload = format!(
-                    r#"{{"name":"{name}","unique_id":"{}_{key}","state_topic":"{state}","availability_topic":"{avail}","value_template":"{{{{ value_json.{key} }}}}","device":{{"identifiers":["{}"],"name":"RustBridge","manufacturer":"RustBridge","model":"WT32-ETH01"}}{unit_json}}}"#,
-                    self.id, self.id
-                );
-                if self
-                    .client
-                    .enqueue(&topic, QoS::AtLeastOnce, true, payload.as_bytes())
-                    .is_err()
-                {
-                    return;
-                }
-            }
+        if self.refresh.swap(false, Ordering::AcqRel) {
+            self.discovery_cursor = 0;
+            self.subscribed = false;
+            self.state_countdown = 0;
+        }
+        if !self.subscribed {
             if self
                 .client
-                .enqueue(&avail, QoS::AtLeastOnce, true, b"online")
+                .subscribe(ha_discovery::BIRTH_TOPIC, QoS::AtLeastOnce)
                 .is_err()
             {
                 return;
             }
-            self.announced = true;
+            self.subscribed = true;
         }
+
+        // At most one discovery message per main-loop iteration. This avoids
+        // filling the bounded MQTT outbox when the broker is slow.
+        let ip = management_ip().map_or_else(String::new, |ip| Ipv4Addr::from(ip).to_string());
+        if let Some(entity) = ENTITIES.get(self.discovery_cursor) {
+            let (topic, payload) = entity.discovery(&self.id, VERSION, &ip);
+            if self
+                .client
+                .enqueue(&topic, QoS::AtLeastOnce, true, payload.as_bytes())
+                .is_ok()
+            {
+                self.discovery_cursor += 1;
+            }
+            return;
+        }
+        if self.discovery_cursor == ENTITIES.len() {
+            // Remove the previous draft's Ethernet sensor before using the
+            // binary_sensor version. Empty retained discovery deletes an entity.
+            let legacy = ha_discovery::legacy_ethernet_topic(&self.id);
+            if self
+                .client
+                .enqueue(&legacy, QoS::AtLeastOnce, true, b"")
+                .is_ok()
+            {
+                self.discovery_cursor += 1;
+            }
+            return;
+        }
+        if self.discovery_cursor == ENTITIES.len() + 1 {
+            let topic = ha_discovery::availability_topic(&self.id);
+            if self
+                .client
+                .enqueue(&topic, QoS::AtLeastOnce, true, b"online")
+                .is_ok()
+            {
+                self.discovery_cursor += 1;
+            }
+            return;
+        }
+        if self.state_countdown > 0 {
+            self.state_countdown -= 1;
+            return;
+        }
+        let topic = ha_discovery::state_topic(&self.id);
         let payload = status_json(status);
-        let _ = self
+        if self
             .client
-            .enqueue(&state, QoS::AtMostOnce, false, payload.as_bytes());
+            .enqueue(&topic, QoS::AtMostOnce, false, payload.as_bytes())
+            .is_ok()
+        {
+            self.state_countdown = ha_discovery::STATE_INTERVAL - 1;
+        }
     }
 }
 pub struct Services {
@@ -461,10 +502,8 @@ impl Services {
             if self.mqtt.is_none() && self.ticks == 0 {
                 self.mqtt = Mqtt::start();
             }
-            if self.ticks == 0 {
-                if let Some(mqtt) = &mut self.mqtt {
-                    mqtt.publish(status);
-                }
+            if let Some(mqtt) = &mut self.mqtt {
+                mqtt.poll(status);
             }
             self.ticks = (self.ticks + 1) % 30;
         }
