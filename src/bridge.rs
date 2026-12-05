@@ -291,6 +291,26 @@ impl From<Bridge<WifiReady>> for Bridge<Running> {
 }
 
 impl Bridge<Running> {
+    #[cfg(feature = "management")]
+    pub fn client_mac(&self) -> [u8; 6] {
+        *CLIENT_MAC.get().expect("Client MAC learned")
+    }
+
+    #[cfg(feature = "management")]
+    pub fn management_status(&self) -> crate::management::Status {
+        let connected = STATION_LINK.state() == crate::wifi_reconnect::StationState::Connected;
+        let mut ap = sys::wifi_ap_record_t::default();
+        // SAFETY: the live Wi-Fi driver is owned by Running; ap is writable.
+        let rssi = if connected && unsafe { sys::esp_wifi_sta_get_ap_info(&mut ap) } == ESP_OK {
+            Some(ap.rssi)
+        } else { None };
+        crate::management::Status {
+            connected,
+            ethernet: self.state.eth.is_connected().unwrap_or(false),
+            rssi,
+        }
+    }
+
     pub fn poll_wifi(&mut self, clock: &EspTaskTimerService) {
         if !self
             .state
@@ -378,6 +398,18 @@ pub unsafe extern "C" fn forward_to_wifi(
 }
 
 unsafe extern "C" fn forward_to_eth(buf: *mut c_void, len: u16, eb: *mut c_void) -> esp_err_t {
+    #[cfg(feature = "management")]
+    if let Some(ip) = crate::management::management_ip() {
+        if !buf.is_null() && len >= 14 {
+            // SAFETY: the SDK supplies a readable buffer for the callback lifetime.
+            let frame = unsafe { core::slice::from_raw_parts(buf.cast::<u8>(), usize::from(len)) };
+            if crate::management_demux::is_management(frame, ip) {
+                // SAFETY: the adapter copies the data before returning. Release eb exactly once.
+                unsafe { crate::management::enqueue_rx(buf, usize::from(len)); sys::esp_wifi_internal_free_rx_buffer(eb); }
+                return ESP_OK;
+            }
+        }
+    }
     let guard = TO_ETH.try_enter();
     if guard.is_some() {
         // SAFETY: ESP-IDF supplies a valid RX buffer of len bytes. Admission
@@ -436,4 +468,16 @@ fn mac2str(mac: [u8; 6]) -> String {
         "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
     )
+}
+
+#[cfg(feature = "management")]
+#[no_mangle]
+/// Serialize management traffic with the existing raw station TX callback.
+/// SAFETY: ESP-NETIF passes a readable frame for this synchronous call.
+pub unsafe extern "C" fn rustbridge_management_tx(buf: *mut c_void, len: usize) -> esp_err_t {
+    let Ok(len) = u16::try_from(len) else { return sys::ESP_ERR_INVALID_ARG; };
+    if buf.is_null() || len < 14 { return sys::ESP_ERR_INVALID_ARG; }
+    let Some(_guard) = TO_WIFI.try_enter() else { return sys::ESP_ERR_INVALID_STATE; };
+    // SAFETY: the forwarding gate ensures a live Wi-Fi driver and serialized TX.
+    unsafe { sys::esp_wifi_internal_tx(WifiDeviceId::Sta.into(), buf, len) }
 }

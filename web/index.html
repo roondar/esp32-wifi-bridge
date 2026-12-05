@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RustBridge</title>
+<style>body{font:16px system-ui;background:#101820;color:#eef4f7;max-width:760px;margin:2rem auto;padding:0 16px}section{border:1px solid #536576;border-radius:12px;padding:18px;margin:14px 0;background:#17242f}h1{font-size:28px}h2{font-size:18px}button,input{font:inherit;padding:10px;border-radius:7px;border:1px solid #64748b}button{background:#deebf4;color:#14222c;cursor:pointer;margin:4px}button:disabled{opacity:.5}input{background:#111c25;color:inherit;max-width:100%;box-sizing:border-box}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt{color:#aabfce}dd{margin:0;text-align:right}progress{width:100%}#message{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h1>RustBridge</h1><p>WT32-ETH01 · Transparent bridge · Experimental</p>
+<section><h2>Authentication</h2><input id="token" type="password" placeholder="Admin token" autocomplete="off"><button id="refresh">Connect / refresh</button><p>Use only on an isolated maintenance network. Credentials stay in this page.</p></section>
+<section><h2>Device status</h2><dl id="status"></dl></section>
+<section><h2>Firmware update</h2><p>Only trusted signed application images. Keep a serial recovery backup. After reboot, verify printing and scanning before confirming the image within 180 seconds.</p><input id="file" type="file" accept=".bin,application/octet-stream"><button id="upload" disabled>Upload signed firmware</button><progress id="progress" value="0" max="100"></progress><button id="reboot" disabled>Reboot</button><button id="confirm" disabled>Confirm running image</button><p id="message" role="status"></p></section>
+<script>
+const el=id=>document.getElementById(id);
+const headers=()=>({Authorization:'Bearer '+el('token').value});
+const message=t=>el('message').textContent=t;
+async function refresh(){try{const r=await fetch('/api/status',{headers:headers(),cache:'no-store'});if(!r.ok)throw Error('Authentication or connection failed');const d=await r.json();el('status').replaceChildren();for(const [k,v] of Object.entries(d)){const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=k.replaceAll('_',' ');b.textContent=v??'—';el('status').append(a,b)}el('upload').disabled=!d.ota_enabled||d.update_staged||d.pending_verify;el('reboot').disabled=false;el('confirm').disabled=!d.pending_verify;message('Connected')}catch(e){message(e.message);for(const id of ['upload','reboot','confirm'])el(id).disabled=true}}
+el('refresh').onclick=refresh;
+el('upload').onclick=()=>{const f=el('file').files[0];if(!f||!confirm('Stage this signed application image?'))return;el('upload').disabled=true;const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('Authorization',headers().Authorization);x.setRequestHeader('Content-Type','application/octet-stream');x.upload.onprogress=e=>{if(e.lengthComputable)el('progress').value=100*e.loaded/e.total};x.onload=()=>{message(x.responseText);refresh()};x.onerror=()=>{message('Upload interrupted');refresh()};x.send(f)};
+async function post(path){try{const r=await fetch(path,{method:'POST',headers:headers()});message(await r.text());if(path!='/api/reboot')refresh()}catch(e){message(e.message)}}
+el('reboot').onclick=()=>{if(confirm('Reboot RustBridge now?'))post('/api/reboot')};
+el('confirm').onclick=()=>{if(confirm('Printing and scanning have been verified?'))post('/api/ota/confirm')};
+</script></html>

@@ -3,6 +3,13 @@
 #![warn(clippy::undocumented_unsafe_blocks, clippy::pedantic, clippy::nursery)]
 #![no_std]
 
+#[cfg(feature = "management")]
+extern crate std;
+#[cfg(feature = "management")]
+mod management;
+#[cfg(feature = "management")]
+mod management_demux;
+
 use esp_idf_svc::{hal::delay, timer::EspTaskTimerService};
 
 mod bridge;
@@ -21,14 +28,23 @@ fn main() {
     // Bind the log crate to the ESP Logging facilities
     esp_idf_svc::log::EspLogger::initialize_default();
 
+    #[cfg(feature = "management")]
+    management::start_rollback_deadline();
     let idle = Bridge::new();
     let ethup = Bridge::<EthReady>::from(idle);
     let wifiup = Bridge::<WifiReady>::from(ethup);
     let mut running = Bridge::<Running>::from(wifiup);
     let clock = EspTaskTimerService::new().expect("Failed to initialize monotonic clock!");
 
+    #[cfg(feature = "management")]
+    let mut management = management::Services::start(running.client_mac());
+
     loop {
         running.poll_wifi(&clock);
+        #[cfg(feature = "management")]
+        if let Some(services) = management.as_mut() {
+            services.poll(running.management_status());
+        }
         delay::FreeRtos::delay_ms(1000);
         running.report_tx_diagnostics();
     }
