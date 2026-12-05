@@ -22,3 +22,7 @@ The provided 4 MiB partition CSV has two 1.875 MiB slots. Confirm actual flash g
 Host classifier tests, ESP-IDF build, SDK MQTT component resolution and lockfile, both image sizes and Clippy must pass. Test physical board with Ethernet DHCP, IPv4/ARP, scanner discovery, actual print and scan, Wi-Fi/AP restart, MQTT outage/recovery and simultaneous printing/telemetry. Review native callback lifetime, IP conflict handling, heap/stack headroom and TX fairness. No hardware or SDK compile has been completed for this branch at the time of writing. Review the current CI run before using any binary.
 
 See [HOME_ASSISTANT.md](HOME_ASSISTANT.md) for automatic MQTT discovery, broker setup, entity definitions and acceptance tests.
+
+## Web configuration trial
+
+See [CONFIGURATION.md](CONFIGURATION.md). The initial bootstrap still needs private build-time settings. Subsequent Wi-Fi, IPv4 and MQTT changes can be staged from the authenticated dashboard, persisted in two NVS slots and confirmed after a test reboot. A consumed trial reverts on reset unless confirmed. Flash encryption and HTTPS remain pending.

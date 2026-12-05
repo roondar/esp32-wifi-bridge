@@ -25,7 +25,7 @@ use std::{
     thread,
 };
 
-use crate::ha_discovery::{self, ENTITIES};
+use crate::{config_model::MAX_FORM, config_store, ha_discovery::{self, ENTITIES}};
 
 static IP: OnceCell<[u8; 4]> = OnceCell::new();
 static UPDATE_STAGED: AtomicBool = AtomicBool::new(false);
@@ -93,12 +93,14 @@ fn status_json(status: Status) -> String {
         .map_or_else(|| String::from("null"), |v| format!("{v}"));
     let ip = management_ip().map_or_else(String::new, |ip| Ipv4Addr::from(ip).to_string());
     format!(
-        r#"{{"version":"{VERSION}","management_ip":"{ip}","wifi_connected":{},"ethernet_link":{},"rssi_dbm":{rssi},"free_heap_bytes":{heap},"uptime_seconds":{uptime},"ota_enabled":{},"update_staged":{},"pending_verify":{}}}"#,
+        r#"{{"version":"{VERSION}","management_ip":"{ip}","wifi_connected":{},"ethernet_link":{},"rssi_dbm":{rssi},"free_heap_bytes":{heap},"uptime_seconds":{uptime},"ota_enabled":{},"update_staged":{},"pending_verify":{},"config_trial":{},"config_staged":{}}}"#,
         status.connected,
         status.ethernet,
         ota_policy(),
         UPDATE_STAGED.load(Ordering::Acquire),
-        ota_pending()
+        ota_pending(),
+        config_store::trial(),
+        config_store::staged()
     )
 }
 fn auth(value: Option<&str>, token: &str) -> bool {
@@ -131,6 +133,7 @@ pub fn start_rollback_deadline() {
         restart();
     }
 }
+#[allow(clippy::too_many_lines)] // Registers independent, authenticated HTTP routes.
 fn http_server(
     token: &'static str,
     shared: Arc<Mutex<Status>>,
@@ -138,7 +141,7 @@ fn http_server(
     let mut server = EspHttpServer::new(&Configuration {
         stack_size: 12288,
         max_open_sockets: 3,
-        max_uri_handlers: 8,
+        max_uri_handlers: 12,
         ..Default::default()
     })
     .map_err(|e| format!("{e:?}"))?;
@@ -184,7 +187,7 @@ fn http_server(
                 return Ok::<(), esp_idf_svc::io::EspIOError>(());
             }
             // SAFETY: policy and capacity wrappers only read build/partition metadata.
-            if !ota_policy() || ota_pending() {
+            if !ota_policy() || ota_pending() || config_store::trial() || config_store::staged() {
                 req.into_status_response(403)?.write_all(
                     b"Signed OTA and rollback must be enabled; confirm the running image first",
                 )?;
@@ -286,7 +289,81 @@ fn http_server(
             Ok(())
         })
         .map_err(|e| format!("{e:?}"))?;
+    register_config(&mut server, token)?;
     Ok(server)
+}
+
+fn register_config(server: &mut EspHttpServer<'static>, token: &'static str) -> Result<(), String> {
+    server
+        .fn_handler("/api/config", Method::Get, move |req| {
+            if !auth(req.header("Authorization"), token) {
+                req.into_status_response(401)?.write_all(b"Unauthorized")?;
+                return Ok::<(), esp_idf_svc::io::EspIOError>(());
+            }
+            req.into_response(200, Some("OK"), &[("Content-Type", "application/x-www-form-urlencoded"), ("Cache-Control", "no-store")])?
+                .write_all(config_store::current().public_form().as_bytes())?;
+            Ok(())
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    server
+        .fn_handler("/api/config", Method::Post, move |mut req| {
+            if !auth(req.header("Authorization"), token) {
+                req.into_status_response(401)?.write_all(b"Unauthorized")?;
+                return Ok::<(), esp_idf_svc::io::EspIOError>(());
+            }
+            if ota_pending() || UPDATE_STAGED.load(Ordering::Acquire) || config_store::trial() || config_store::staged() {
+                req.into_status_response(409)?.write_all(b"Finish the current firmware or configuration trial first")?;
+                return Ok(());
+            }
+            let len = req.header("Content-Length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+            if len == 0 || len > MAX_FORM || !req.header("Content-Type").is_some_and(|v| v == "application/x-www-form-urlencoded") {
+                req.into_status_response(400)?.write_all(b"Invalid form")?;
+                return Ok(());
+            }
+            let mut bytes = std::vec![0u8; len];
+            let mut read = 0;
+            let deadline = monotonic_us() + 10_000_000;
+            while read < len {
+                let count = req.read(&mut bytes[read..])?;
+                if count == 0 || monotonic_us() > deadline {
+                    req.into_status_response(400)?.write_all(b"Incomplete form")?;
+                    return Ok(());
+                }
+                read += count;
+            }
+            let Some(next) = config_store::current().apply_form(&bytes) else {
+                req.into_status_response(400)?.write_all(b"Invalid Wi-Fi, network or MQTT settings")?;
+                return Ok(());
+            };
+            if next.mqtt_uri.starts_with("mqtts://") && option_env!("RB_MQTT_CA_PEM").is_none() {
+                req.into_status_response(400)?.write_all(b"TLS requires a trusted CA in this build")?;
+                return Ok(());
+            }
+            if config_store::stage(&next).is_err() {
+                req.into_status_response(500)?.write_all(b"Could not stage configuration in NVS")?;
+                return Ok(());
+            }
+            req.into_ok_response()?.write_all(b"Settings staged. Reboot, reconnect to the configured IP and confirm within 180 seconds.")?;
+            Ok(())
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    server
+        .fn_handler("/api/config/confirm", Method::Post, move |req| {
+            if !auth(req.header("Authorization"), token) {
+                req.into_status_response(401)?.write_all(b"Unauthorized")?;
+                return Ok::<(), esp_idf_svc::io::EspIOError>(());
+            }
+            if !config_store::trial() {
+                req.into_status_response(409)?.write_all(b"No configuration trial running")?;
+            } else if config_store::confirm().is_err() {
+                req.into_status_response(500)?.write_all(b"Could not confirm settings")?;
+            } else {
+                req.into_ok_response()?.write_all(b"Configuration confirmed and saved")?;
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(())
 }
 struct Mqtt {
     client: EspMqttClient<'static>,
@@ -300,7 +377,8 @@ struct Mqtt {
 }
 impl Mqtt {
     fn start() -> Option<Self> {
-        let uri = option_env!("RB_MQTT_URI")?;
+        let settings = config_store::current();
+        let uri = settings.mqtt_uri.as_str();
         if !uri.starts_with("mqtts://") && !uri.starts_with("mqtt://") {
             return None;
         }
@@ -328,8 +406,8 @@ impl Mqtt {
         let reconnect_event = Arc::clone(&reconnect);
         let config = MqttClientConfiguration {
             client_id: Some(&id),
-            username: option_env!("RB_MQTT_USER"),
-            password: option_env!("RB_MQTT_PASSWORD"),
+            username: (!settings.mqtt_user.is_empty()).then_some(settings.mqtt_user.as_str()),
+            password: (!settings.mqtt_password.is_empty()).then_some(settings.mqtt_password.as_str()),
             server_certificate: cert,
             skip_cert_common_name_check: false,
             reconnect_timeout: Some(Duration::from_secs(10)),
@@ -352,7 +430,7 @@ impl Mqtt {
                 state.store(true, Ordering::Release);
             }
             EventPayload::Disconnected | EventPayload::Error(_) => {
-                state.store(false, Ordering::Release)
+                state.store(false, Ordering::Release);
             }
             EventPayload::Received {
                 topic: Some(ha_discovery::BIRTH_TOPIC),
@@ -465,12 +543,10 @@ impl Services {
         if token.len() < 32 {
             return None;
         }
-        let ip = option_env!("RB_IP")?.parse::<Ipv4Addr>().ok()?.octets();
-        let mask = option_env!("RB_MASK")?.parse::<Ipv4Addr>().ok()?.octets();
-        let gateway = option_env!("RB_GATEWAY")?
-            .parse::<Ipv4Addr>()
-            .ok()?
-            .octets();
+        let settings = config_store::current();
+        let ip = settings.ip.parse::<Ipv4Addr>().ok()?.octets();
+        let mask = settings.mask.parse::<Ipv4Addr>().ok()?.octets();
+        let gateway = settings.gateway.parse::<Ipv4Addr>().ok()?.octets();
         if ip == [0; 4] || ip == gateway || ip[0] >= 224 {
             return None;
         }

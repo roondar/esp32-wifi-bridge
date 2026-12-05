@@ -35,9 +35,23 @@ static ETH_TX: EthernetTxCounters = EthernetTxCounters::new();
 static WIFI_TX: WifiTxCounters = WifiTxCounters::new();
 static STATION_LINK: StationLink = StationLink::new();
 
+#[cfg(not(feature = "management"))]
 const SSID: &str = env!("WIFI_SSID");
+#[cfg(not(feature = "management"))]
 const PASS: &str = env!("WIFI_PASS");
 const AUTH: AuthMethod = AuthMethod::WPA2Personal;
+
+fn wifi_credentials() -> (&'static str, &'static str) {
+    #[cfg(feature = "management")]
+    {
+        let config = crate::config_store::current();
+        (&config.ssid, &config.wifi_password)
+    }
+    #[cfg(not(feature = "management"))]
+    {
+        (SSID, PASS)
+    }
+}
 
 /// Wi-Fi to Ethernet Bridge State Machine
 pub struct Bridge<S> {
@@ -133,6 +147,8 @@ impl Bridge<Idle> {
         let peripherals = Peripherals::take().expect("Failed to take peripherals!");
         let sysloop = EspSystemEventLoop::take().expect("Failed to take sysloop!");
         let nvs = EspDefaultNvsPartition::take().ok();
+        #[cfg(feature = "management")]
+        crate::config_store::init(nvs.as_ref());
 
         Self {
             state: Idle {
@@ -205,10 +221,11 @@ impl From<Bridge<EthReady>> for Bridge<WifiReady> {
         let mut wifi = WifiDriver::new(val.state.modem, val.state.sysloop.clone(), val.state.nvs)
             .expect("Failed to init WifiDriver!");
 
+        let (ssid, password) = wifi_credentials();
         let wifi_config = Configuration::Client(ClientConfiguration {
-            ssid: SSID.try_into().unwrap(),
+            ssid: ssid.try_into().unwrap(),
             auth_method: AUTH,
-            password: PASS.try_into().unwrap(),
+            password: password.try_into().unwrap(),
             ..Default::default()
         });
 
@@ -254,10 +271,11 @@ impl From<Bridge<WifiReady>> for Bridge<Running> {
             reconnect: WifiReconnect::new(),
         };
 
+        let (ssid, password) = wifi_credentials();
         let wifi_config = Configuration::Client(ClientConfiguration {
-            ssid: SSID.try_into().unwrap(),
+            ssid: ssid.try_into().unwrap(),
             auth_method: AUTH,
-            password: PASS.try_into().unwrap(),
+            password: password.try_into().unwrap(),
             ..Default::default()
         });
 

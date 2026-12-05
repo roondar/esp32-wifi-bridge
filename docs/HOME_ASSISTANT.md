@@ -12,8 +12,7 @@ address. See [MANAGEMENT.md](MANAGEMENT.md) and [WEB_INSTALLER.md](WEB_INSTALLER
 Set RB_MQTT_URI to mqtt://BROKER_IP:1883 on a trusted isolated lab network,
 or mqtts://BROKER_HOST:8883 with RB_MQTT_CA_PEM and verified certificate
 hostname/time. Set RB_MQTT_USER and RB_MQTT_PASSWORD to a dedicated broker
-account. Credentials are currently compiled in; never publish the personalized
-firmware or commit secrets. Runtime setup and encrypted NVS are pending.
+account. Initial credentials can be compiled in; never publish the personalized firmware or commit secrets. Subsequent MQTT changes are supported by the authenticated Web configuration and persisted in NVS. Flash encryption is pending. See [CONFIGURATION.md](CONFIGURATION.md).
 Home Assistant's discovery prefix and birth topic must use the defaults.
 
 ## Entities

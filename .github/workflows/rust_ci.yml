@@ -34,6 +34,8 @@ jobs:
           /tmp/bridge-management-demux-tests
           rustc +stable --edition=2021 --test src/ha_discovery.rs -o /tmp/bridge-ha-discovery-tests
           /tmp/bridge-ha-discovery-tests
+          rustc +stable --edition=2021 --test src/config_model.rs -o /tmp/bridge-config-tests
+          /tmp/bridge-config-tests
           python3 scripts/check_ota_partitions.py partitions-4mb.csv
 
   rust-checks:

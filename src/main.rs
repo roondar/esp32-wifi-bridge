@@ -6,6 +6,10 @@
 #[cfg(feature = "management")]
 extern crate std;
 #[cfg(feature = "management")]
+mod config_model;
+#[cfg(feature = "management")]
+mod config_store;
+#[cfg(feature = "management")]
 mod ha_discovery;
 #[cfg(feature = "management")]
 mod management;
