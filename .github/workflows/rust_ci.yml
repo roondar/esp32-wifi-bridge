@@ -30,6 +30,9 @@ jobs:
           /tmp/bridge-tx-tests
           rustc +stable --edition=2021 --test src/wifi_reconnect.rs -o /tmp/bridge-wifi-reconnect-tests
           /tmp/bridge-wifi-reconnect-tests
+          rustc +stable --edition=2021 --test src/management_demux.rs -o /tmp/bridge-management-demux-tests
+          /tmp/bridge-management-demux-tests
+          python3 scripts/check_ota_partitions.py partitions-4mb.csv
 
   rust-checks:
     name: Rust Checks
@@ -96,3 +99,44 @@ jobs:
           "$python" "$pt/check_sizes.py" --offset "$table_offset" partition --type app --subtype factory \
             "$out/partition-table.bin" "$out/bridge.bin"
           "$python" "$pt/check_sizes.py" --offset "$table_offset" bootloader "$bootloader_offset" "$out/bootloader.bin"
+
+  management-build:
+    name: Experimental management build (unsigned)
+    runs-on: ubuntu-24.04
+    env:
+      WIFI_SSID: bridge-validation
+      WIFI_PASS: validation-only
+      RB_IP: 192.0.2.10
+      RB_MASK: 255.255.255.0
+      RB_GATEWAY: 192.0.2.1
+      RB_ADMIN_TOKEN: ci-dummy-token-not-for-production-12345
+      RB_ALLOW_ISOLATED_HTTP: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libxml2
+      - uses: esp-rs/xtensa-toolchain@v1.5
+        with:
+          version: '1.97.0.0'
+          default: true
+          buildtargets: esp32
+          ldproxy: true
+      - name: Configure separate 4 MiB OTA layout
+        run: |
+          cp sdkconfig.management.defaults "$RUNNER_TEMP/sdkconfig.management.defaults"
+          printf '\nCONFIG_PARTITION_TABLE_CUSTOM_FILENAME="%s/partitions-4mb.csv"\n' "$GITHUB_WORKSPACE" >> "$RUNNER_TEMP/sdkconfig.management.defaults"
+          echo "ESP_IDF_SDKCONFIG_DEFAULTS=sdkconfig.defaults;$RUNNER_TEMP/sdkconfig.management.defaults" >> "$GITHUB_ENV"
+          echo "ESP_IDF_SDKCONFIG=$RUNNER_TEMP/sdkconfig.management" >> "$GITHUB_ENV"
+      - name: Compile experimental firmware
+        run: cargo build --release --locked --features management --message-format=json-render-diagnostics > "$RUNNER_TEMP/management-build.jsonl"
+      - name: Check both OTA image slots
+        run: |
+          elf=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "esp32-wifi-bridge" and .executable != null) | .executable' "$RUNNER_TEMP/management-build.jsonl")
+          out=$(dirname "$elf")
+          idf_out=$(jq -er 'select(.reason == "build-script-executed" and (.package_id | split("#") | last | startswith("esp-idf-sys@"))) | .out_dir' "$RUNNER_TEMP/management-build.jsonl")
+          build_info="$idf_out/esp-idf-build.json"
+          python=$(jq -er '.venv_python' "$build_info")
+          pt="$(jq -er '.esp_idf_dir' "$build_info")/components/partition_table"
+          "$python" -m esptool --chip esp32 elf2image --flash-mode dio --flash-freq 40m --flash-size 4MB -o "$out/management.bin" "$elf"
+          "$python" "$pt/check_sizes.py" partition --type app --subtype ota_0 "$out/partition-table.bin" "$out/management.bin"
+          "$python" "$pt/check_sizes.py" partition --type app --subtype ota_1 "$out/partition-table.bin" "$out/management.bin"
+          python3 scripts/check_ota_partitions.py partitions-4mb.csv "$out/management.bin"

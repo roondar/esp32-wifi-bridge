@@ -481,3 +481,10 @@ pub unsafe extern "C" fn rustbridge_management_tx(buf: *mut c_void, len: usize) 
     // SAFETY: the forwarding gate ensures a live Wi-Fi driver and serialized TX.
     unsafe { sys::esp_wifi_internal_tx(WifiDeviceId::Sta.into(), buf, len) }
 }
+
+#[cfg(not(feature = "management"))]
+#[no_mangle]
+/// Link-safe disabled-management stub. No network service can transmit through it.
+pub extern "C" fn rustbridge_management_tx(_buf: *mut c_void, _len: usize) -> esp_err_t {
+    sys::ESP_ERR_NOT_SUPPORTED
+}

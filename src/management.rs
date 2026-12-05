@@ -4,6 +4,7 @@ use core::{ffi::c_void, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 use std::{format, string::String, net::Ipv4Addr, sync::{Arc, Mutex}, thread};
 use esp_idf_svc::{http::{Method, server::{Configuration, EspHttpServer}}, mqtt::client::{EspMqttClient, EventPayload, LwtConfiguration, MqttClientConfiguration, QoS}, ota::EspOta, sys, tls::X509};
 use once_cell::sync::OnceCell;
+use esp_idf_svc::io::Write;
 
 static IP: OnceCell<[u8; 4]> = OnceCell::new();
 static UPDATE_STAGED: AtomicBool = AtomicBool::new(false);
@@ -93,7 +94,13 @@ fn http_server(token: &'static str, shared: Arc<Mutex<Status>>) -> Result<EspHtt
             let mut update = ota.initiate_update_with_known_size(length).map_err(|e| format!("{e:?}"))?;
             let mut buffer = [0u8; 2048];
             let mut remaining = length;
+            // SAFETY: esp_timer_get_time returns a monotonic scalar timestamp.
+            let deadline = unsafe { sys::esp_timer_get_time() } + 180_000_000;
             while remaining != 0 {
+                // The SDK also bounds individual socket reads.
+                if unsafe { sys::esp_timer_get_time() } >= deadline {
+                    return Err(String::from("Firmware upload deadline exceeded"));
+                }
                 let count = remaining.min(buffer.len());
                 let read = req.read(&mut buffer[..count]).map_err(|e| format!("{e:?}"))?;
                 if read == 0 { return Err(String::from("Truncated firmware")); }
