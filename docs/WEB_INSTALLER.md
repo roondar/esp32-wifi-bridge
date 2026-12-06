@@ -55,3 +55,5 @@ admin credentials, hardware validation, secure OTA signing/recovery, and
 secret-free public artifacts. No GitHub Pages deployment has been enabled.
 
 A generic management build without embedded Wi-Fi/MQTT credentials is now supported in source. After flashing, use the protected setup AP and serial console as described in [CONFIGURATION.md](CONFIGURATION.md). Public GitHub Pages distribution remains disabled pending CI, hardware verification, and signed OTA readiness. Do not publish personalized firmware.
+
+For alpha.2, initial setup uses an open, ten-minute AP and a user-selected administrator password. The recovery AP for a configured device remains protected. See [CONFIGURATION.md](CONFIGURATION.md).

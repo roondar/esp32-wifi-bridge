@@ -4,6 +4,10 @@ use std::{fmt::Write as _, net::Ipv4Addr, string::String, vec::Vec};
 pub const MAX_RECORD: usize = 1024;
 pub const MAX_FORM: usize = 3072;
 
+pub fn valid_admin_password(password: &str) -> bool {
+    (16..=128).contains(&password.len()) && password.bytes().all(|b| (33..=126).contains(&b))
+}
+
 #[derive(Clone)]
 pub struct Settings {
     pub ssid: String,
@@ -251,6 +255,14 @@ mod tests {
         }
     }
     const FORM: &str = "ssid=New+Wi-Fi&wifi_password=&ip=192.0.2.10&mask=255.255.255.0&gateway=192.0.2.1&mqtt_uri=mqtt%3A%2F%2F192.0.2.2%3A1883&mqtt_user=bridge&mqtt_password=";
+    #[test]
+    fn validates_admin_password() {
+        assert!(valid_admin_password("a-unique-password!"));
+        assert!(!valid_admin_password("short"));
+        assert!(!valid_admin_password("contains whitespace"));
+        assert!(!valid_admin_password("abcdefghijklmnop\n"));
+        assert!(!valid_admin_password(&"a".repeat(129)));
+    }
     #[test]
     fn record_round_trip() {
         let original = sample();

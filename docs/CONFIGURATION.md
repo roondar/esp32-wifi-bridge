@@ -27,16 +27,28 @@ The timer is started before Ethernet MAC learning, so a missing printer should
 not leave a configuration trial running indefinitely. A real device must verify
 this and test flash interruption, failed association, invalid IP and NVS full.
 
-## Limitations
-
-This is HTTP over an isolated trusted maintenance network; credentials are not
-encrypted on the wire or at rest unless platform flash/NVS encryption is enabled.
-Do not expose the dashboard to the internet or use production secrets in this
-experimental build. The initial setup still requires private bootstrap Wi-Fi,
-management IP and token at build time. There is no first-boot captive portal or
-Improv Serial yet. No runtime changes to WPA3, CA, or admin token. No physical
-board validation or production deployment is claimed.
-
 ## Generic first boot
 
-Management builds can omit all WIFI_* and RB_* variables. The ESP32 generates a per-device admin token in NVS and a new 128-bit WPA2 setup password before the radio starts, using the SDK hardware entropy source. Open the serial console at the firmware log baud rate to read them. Join RustBridge-XXXXXX and open http://192.168.4.1 if the captive prompt does not appear. The setup AP runs without Ethernet or the printer attached. The portal uses DHCP and local wildcard DNS, with no forwarding or Internet access. Save settings, rejoin the regular Wi-Fi, connect the printer, then confirm the trial using the serial admin token. If initial association fails for 120 seconds on a confirmed configuration, the bridge reboots into a one-shot recovery AP. A failed trial reverts instead. The recovery AP is not active alongside normal bridging. The management dashboard remains HTTP; use only a trusted isolated network. USB serial token retrieval, AP operation, NVS persistence, captive detection and recovery remain unvalidated on hardware.
+A generic management build starts an open, isolated RustBridge-XXXXXX setup AP
+only while no valid configuration exists. Connect using a phone or PC and open
+http://192.168.4.1. Choose an administrator password (16–128 printable ASCII
+characters, no spaces), confirm it, and enter network and optional MQTT settings.
+No serial console is needed for first setup. The AP stops after ten minutes
+without successful submission and requires a power cycle to reopen.
+The initial API cannot read existing settings or confirm a trial.
+
+The selected password is stored in NVS before the first configuration trial is
+armed. Rejoin the normal Wi-Fi, attach the printer and confirm at the configured
+IP within 180 seconds. On failure, a device without confirmed settings returns
+to initial setup. Existing configured devices retain their administrator
+credential, and recovery remains WPA2-protected using a new serial-only
+recovery AP password; the existing administrator credential is required.
+A confirmed device with failed initial association may enter protected recovery.
+
+## Limitations
+
+Open AP traffic and HTTP are not encrypted; a nearby attacker can eavesdrop
+or claim an unconfigured device. Configure in a private location and use a
+separate test network and non-production credentials. The normal management
+dashboard uses HTTP on a trusted isolated network. No production deployment
+or physical validation is claimed. Improv Serial and HTTPS remain future work.

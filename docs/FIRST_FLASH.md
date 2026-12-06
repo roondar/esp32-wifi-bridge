@@ -17,11 +17,11 @@ original flash twice and compare the SHA-256 hashes. Keep backups private.
    including existing partitions and credentials. Do not select the
    unsigned application-only file for initial installation.
 6. Release GPIO0 and reset in normal boot mode.
-7. Read the serial console at 115200 baud. Join the temporary WPA2 network
-   RustBridge-XXXXXX using the generated password. Keep the admin token private.
-8. Open http://192.168.4.1 and configure Wi-Fi, reserved static management IP
-   and optional MQTT. Rejoin your normal Wi-Fi, attach the printer and confirm
-   the trial at the new management IP within 180 seconds.
+7. Join the open RustBridge-XXXXXX network within ten minutes of boot.
+   No serial console is required. Configure only in a private location.
+8. Open http://192.168.4.1 and choose your administrator password, Wi-Fi,
+   reserved static management IP and optional MQTT. Rejoin your normal Wi-Fi,
+   attach the printer and confirm at the new management IP within 180 seconds.
 
 The full image contains bootloader, partition table, OTA_0 application and
 blank data/OTA_1. It is not signed. Signed OTA is intentionally disabled

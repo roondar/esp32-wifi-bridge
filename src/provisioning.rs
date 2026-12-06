@@ -18,7 +18,7 @@ use std::{
     format,
     net::{Ipv4Addr, UdpSocket},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub fn restart() -> ! {
@@ -50,14 +50,20 @@ pub fn run(
     events: EspSystemEventLoop,
     _nvs: Option<EspDefaultNvsPartition>,
 ) -> ! {
-    let Some(token) = config_store::admin() else {
-        // Never start an unprotected setup portal if persistent storage failed.
-        std::println!("RustBridge setup unavailable: NVS admin token initialization failed");
+    let initial = config_store::initial_setup();
+    let token = config_store::admin();
+    if !initial && token.is_none() {
+        // Never expose an existing configuration when persistent storage failed.
+        std::println!("RustBridge setup unavailable: NVS initialization failed");
         loop {
             thread::sleep(Duration::from_secs(1));
         }
+    }
+    let password = if initial {
+        std::string::String::new()
+    } else {
+        config_store::boot_secret()
     };
-    let password = config_store::boot_secret();
     let mut mac = [0u8; 6];
     // SAFETY: the SDK writes six bytes to the supplied factory-MAC buffer.
     let result = unsafe { sys::esp_efuse_mac_get_default(mac.as_mut_ptr()) };
@@ -84,17 +90,24 @@ pub fn run(
     wifi.set_configuration(&Configuration::AccessPoint(AccessPointConfiguration {
         ssid: ssid.as_str().try_into().expect("Setup SSID fits"),
         password: password.as_str().try_into().expect("Setup password fits"),
-        auth_method: AuthMethod::WPA2Personal,
+        auth_method: if initial {
+            AuthMethod::None
+        } else {
+            AuthMethod::WPA2Personal
+        },
         max_connections: 1,
         ..Default::default()
     }))
     .expect("Setup AP configuration failed");
     wifi.start().expect("Setup AP start failed");
 
-    // Physical serial console only; never publish credentials in MQTT or HTTP.
     std::println!("RustBridge setup Wi-Fi: {ssid}");
-    std::println!("Setup Wi-Fi password: {password}");
-    std::println!("Admin token: {token}");
+    if initial {
+        std::println!("Open initial setup: expires after 10 minutes");
+    } else {
+        // Recovery remains protected; never print the existing admin password.
+        std::println!("Recovery Wi-Fi password: {password}");
+    }
     std::println!("Open http://192.168.4.1/ after joining the setup Wi-Fi");
 
     let _dns = thread::Builder::new()
@@ -110,7 +123,7 @@ pub fn run(
     })
     .expect("Setup HTTP start failed");
     server
-        .fn_handler("/", Method::Get, |req| {
+        .fn_handler("/", Method::Get, move |req| {
             req.into_response(
                 200,
                 Some("OK"),
@@ -120,7 +133,11 @@ pub fn run(
                     ("X-Frame-Options", "DENY"),
                 ],
             )?
-            .write_all(include_bytes!("../web/setup.html"))?;
+            .write_all(if initial {
+                include_bytes!("../web/setup.html").as_slice()
+            } else {
+                include_bytes!("../web/recovery.html").as_slice()
+            })?;
             Ok::<(), esp_idf_svc::io::EspIOError>(())
         })
         .expect("Setup route failed");
@@ -140,11 +157,20 @@ pub fn run(
         })
         .expect("Setup redirect route failed");
     // Save stages a one-shot candidate; reboot only after the HTTP reply.
+    let started = Instant::now();
     loop {
         thread::sleep(Duration::from_secs(1));
         if config_store::staged() {
             thread::sleep(Duration::from_secs(2));
             restart();
+        }
+        if initial && started.elapsed() >= Duration::from_mins(10) {
+            let _ = wifi.stop();
+            drop(server);
+            std::println!("Setup expired. Power-cycle to open a new setup window.");
+            loop {
+                thread::sleep(Duration::from_secs(1));
+            }
         }
     }
 }

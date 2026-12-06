@@ -26,7 +26,7 @@ use std::{
 };
 
 use crate::{
-    config_model::MAX_FORM,
+    config_model::{valid_admin_password, MAX_FORM},
     config_store,
     ha_discovery::{self, ENTITIES},
 };
@@ -293,17 +293,17 @@ fn http_server(
             Ok(())
         })
         .map_err(|e| format!("{e:?}"))?;
-    register_config(&mut server, token)?;
+    register_config(&mut server, Some(token))?;
     Ok(server)
 }
 
 pub fn register_config(
     server: &mut EspHttpServer<'static>,
-    token: &'static str,
+    token: Option<&'static str>,
 ) -> Result<(), String> {
     server
         .fn_handler("/api/config", Method::Get, move |req| {
-            if !auth(req.header("Authorization"), token) {
+            if token.is_none_or(|t| !auth(req.header("Authorization"), t)) {
                 req.into_status_response(401)?.write_all(b"Unauthorized")?;
                 return Ok::<(), esp_idf_svc::io::EspIOError>(());
             }
@@ -320,11 +320,21 @@ pub fn register_config(
         })
         .map_err(|e| format!("{e:?}"))?;
     server
-        .fn_handler("/api/config", Method::Post, move |mut req| {
-            if !auth(req.header("Authorization"), token) {
-                req.into_status_response(401)?.write_all(b"Unauthorized")?;
-                return Ok::<(), esp_idf_svc::io::EspIOError>(());
-            }
+        .fn_handler(if token.is_some() { "/api/config" } else { "/api/setup" }, Method::Post, move |mut req| {
+            let initial_password = if let Some(token) = token {
+                if !auth(req.header("Authorization"), token) {
+                    req.into_status_response(401)?.write_all(b"Unauthorized")?;
+                    return Ok::<(), esp_idf_svc::io::EspIOError>(());
+                }
+                None
+            } else {
+                let password = req.header("Authorization").and_then(|v| v.strip_prefix("Bearer "));
+                if !config_store::initial_setup() || req.header("Host") != Some("192.168.4.1") || !password.is_some_and(valid_admin_password) {
+                    req.into_status_response(400)?.write_all(b"Initial setup requires a new 16-128 character password and the local portal")?;
+                    return Ok(());
+                }
+                password.map(String::from)
+            };
             if ota_pending() || UPDATE_STAGED.load(Ordering::Acquire) || config_store::trial() || config_store::staged() {
                 req.into_status_response(409)?.write_all(b"Finish the current firmware or configuration trial first")?;
                 return Ok(());
@@ -356,7 +366,11 @@ pub fn register_config(
                 req.into_status_response(400)?.write_all(b"TLS requires a trusted CA in this build")?;
                 return Ok(());
             }
-            if config_store::stage(&next).is_err() {
+            let result = match initial_password {
+                Some(password) => config_store::stage_initial(&next, &password),
+                None => config_store::stage(&next),
+            };
+            if result.is_err() {
                 req.into_status_response(500)?.write_all(b"Could not stage configuration in NVS")?;
                 return Ok(());
             }
@@ -366,7 +380,7 @@ pub fn register_config(
         .map_err(|e| format!("{e:?}"))?;
     server
         .fn_handler("/api/config/confirm", Method::Post, move |req| {
-            if !auth(req.header("Authorization"), token) {
+            if token.is_none_or(|t| !auth(req.header("Authorization"), t)) {
                 req.into_status_response(401)?.write_all(b"Unauthorized")?;
                 return Ok::<(), esp_idf_svc::io::EspIOError>(());
             }

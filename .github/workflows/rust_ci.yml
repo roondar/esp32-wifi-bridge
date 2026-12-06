@@ -181,7 +181,7 @@ jobs:
           retention-days: 30
 
   publish-alpha:
-    name: Publish first experimental pre-release
+    name: Publish experimental pre-release
     needs: [callback-tests, rust-checks, management-build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
@@ -202,12 +202,12 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
-          tag=v0.1.0-alpha.1
+          tag=v0.1.0-alpha.2
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "First alpha already exists. Leaving its assets unchanged."
             exit 0
           fi
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
-            --title "RustBridge v0.1.0-alpha.1 (experimental, unsigned)" \
+            --title "RustBridge v0.1.0-alpha.2 (experimental, unsigned)" \
             --notes-file dist/FIRST_FLASH.md \
             dist/rustbridge-esp32-4mb-full.bin dist/rustbridge-esp32-unsigned-app.bin dist/SHA256SUMS dist/SOURCE_COMMIT.txt dist/FIRST_FLASH.md

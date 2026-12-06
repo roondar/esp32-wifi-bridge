@@ -7,7 +7,7 @@ use esp_idf_svc::{
 use once_cell::sync::OnceCell;
 use std::{string::String, sync::Mutex, thread, time::Duration};
 
-use crate::config_model::{Settings, MAX_RECORD};
+use crate::config_model::{valid_admin_password, Settings, MAX_RECORD};
 
 static SETTINGS: OnceCell<Settings> = OnceCell::new();
 static ADMIN: OnceCell<String> = OnceCell::new();
@@ -65,12 +65,12 @@ pub fn boot_secret() -> String {
 fn load_admin(nvs: &EspDefaultNvs) -> Option<String> {
     let mut buf = [0; 129];
     if let Some(token) = nvs.get_str("admin", &mut buf).ok()? {
-        if token.len() >= 32 {
+        if valid_admin_password(token) {
             return Some(token.into());
         }
     }
     let token = option_env!("RB_ADMIN_TOKEN")
-        .filter(|v| (32..=128).contains(&v.len()))
+        .filter(|v| valid_admin_password(v))
         .map_or_else(boot_secret, String::from);
     nvs.set_str("admin", &token).ok()?;
     Some(token)
@@ -80,6 +80,9 @@ pub fn admin() -> Option<&'static str> {
 }
 pub fn needs_setup() -> bool {
     RECOVERY.load(Ordering::Acquire) || !current().valid()
+}
+pub fn initial_setup() -> bool {
+    STORE.get().is_some() && !current().valid() && !trial()
 }
 pub fn request_recovery() -> Result<(), ()> {
     let store = STORE.get().ok_or(())?.lock().map_err(|_| ())?;
@@ -92,9 +95,6 @@ pub fn init(partition: Option<&EspDefaultNvsPartition>) {
     let mut config = defaults();
     if let Some(nvs) = partition.and_then(|p| EspDefaultNvs::new(p.clone(), "rbconfig", true).ok())
     {
-        if let Some(token) = load_admin(&nvs) {
-            let _ = ADMIN.set(token);
-        }
         if nvs.get_u8("recovery").ok().flatten() == Some(1) && nvs.set_u8("recovery", 0).is_ok() {
             RECOVERY.store(true, Ordering::Release);
         }
@@ -121,6 +121,11 @@ pub fn init(partition: Option<&EspDefaultNvsPartition>) {
                         TRIAL.store(true, Ordering::Release);
                     }
                 }
+            }
+        }
+        if config.valid() {
+            if let Some(token) = load_admin(&nvs) {
+                let _ = ADMIN.set(token);
             }
         }
         let _ = STORE.set(Mutex::new(Store {
@@ -165,6 +170,15 @@ pub fn staged() -> bool {
     STAGED.load(Ordering::Acquire)
 }
 pub fn stage(next: &Settings) -> Result<(), ()> {
+    stage_with_admin(next, None)
+}
+pub fn stage_initial(next: &Settings, password: &str) -> Result<(), ()> {
+    if !initial_setup() || !valid_admin_password(password) {
+        return Err(());
+    }
+    stage_with_admin(next, Some(password))
+}
+fn stage_with_admin(next: &Settings, password: Option<&str>) -> Result<(), ()> {
     let mut store = STORE.get().ok_or(())?.lock().map_err(|_| ())?;
     if trial() || staged() || !next.valid() {
         return Err(());
@@ -175,6 +189,11 @@ pub fn stage(next: &Settings) -> Result<(), ()> {
         .nvs
         .set_blob(slot(target), &next.encode())
         .map_err(|_| ())?;
+    if let Some(password) = password {
+        // Commit the chosen credential before arming the initial trial.
+        // No confirmed settings exist at this point.
+        store.nvs.set_str("admin", password).map_err(|_| ())?;
+    }
     store.nvs.set_u8("pending", target + 1).map_err(|_| ())?;
     store.running = target;
     STAGED.store(true, Ordering::Release);
