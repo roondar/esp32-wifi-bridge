@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -141,3 +144,70 @@ jobs:
           "$python" "$pt/check_sizes.py" partition --type app --subtype ota_0 "$out/partition-table.bin" "$out/management.bin"
           "$python" "$pt/check_sizes.py" partition --type app --subtype ota_1 "$out/partition-table.bin" "$out/management.bin"
           python3 scripts/check_ota_partitions.py partitions-4mb.csv "$out/management.bin"
+
+      - name: Package complete generic serial image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        shell: bash
+        run: |
+          set -euo pipefail
+          elf=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "esp32-wifi-bridge" and .executable != null) | .executable' "$RUNNER_TEMP/management-build.jsonl")
+          out=$(dirname "$elf")
+          idf_out=$(jq -er 'select(.reason == "build-script-executed" and (.package_id | split("#") | last | startswith("esp-idf-sys@"))) | .out_dir' "$RUNNER_TEMP/management-build.jsonl")
+          build_info="$idf_out/esp-idf-build.json"
+          python=$(jq -er '.venv_python' "$build_info")
+          pt="$(jq -er '.esp_idf_dir' "$build_info")/components/partition_table"
+          flash_args="$(jq -er '.build_dir' "$build_info")/flasher_args.json"
+          bootloader_offset=$(jq -er '.bootloader.offset' "$flash_args")
+          table_offset=$(jq -er '.["partition-table"].offset' "$flash_args")
+          test "$((bootloader_offset))" -eq 4096
+          test "$((table_offset))" -eq 32768
+          "$python" "$pt/check_sizes.py" --offset "$table_offset" bootloader "$bootloader_offset" "$out/bootloader.bin"
+          mkdir -p dist
+          "$python" -m esptool --chip esp32 merge-bin --flash-mode dio --flash-freq 40m --flash-size 4MB --pad-to-size 4MB \
+            -o dist/rustbridge-esp32-4mb-full.bin \
+            0x1000 "$out/bootloader.bin" 0x8000 "$out/partition-table.bin" 0x20000 "$out/management.bin"
+          python3 scripts/check_release_image.py dist/rustbridge-esp32-4mb-full.bin "$out/management.bin"
+          cp "$out/management.bin" dist/rustbridge-esp32-unsigned-app.bin
+          cp docs/FIRST_FLASH.md dist/FIRST_FLASH.md
+          printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT.txt
+          (cd dist && sha256sum *.bin > SHA256SUMS)
+      - name: Upload firmware artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustbridge-esp32-4mb
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-alpha:
+    name: Publish first experimental pre-release
+    needs: [callback-tests, rust-checks, management-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: rustbridge-alpha-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rustbridge-esp32-4mb
+          path: dist
+      - name: Verify binaries and publish immutable alpha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          tag=v0.1.0-alpha.1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "First alpha already exists. Leaving its assets unchanged."
+            exit 0
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
+            --title "RustBridge v0.1.0-alpha.1 (experimental, unsigned)" \
+            --notes-file dist/FIRST_FLASH.md \
+            dist/rustbridge-esp32-4mb-full.bin dist/rustbridge-esp32-unsigned-app.bin dist/SHA256SUMS dist/SOURCE_COMMIT.txt dist/FIRST_FLASH.md
