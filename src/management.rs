@@ -366,10 +366,10 @@ pub fn register_config(
                 req.into_status_response(400)?.write_all(b"TLS requires a trusted CA in this build")?;
                 return Ok(());
             }
-            let result = match initial_password {
-                Some(password) => config_store::stage_initial(&next, &password),
-                None => config_store::stage(&next),
-            };
+            let result = initial_password.map_or_else(
+                || config_store::stage(&next),
+                |password| config_store::stage_initial(&next, &password),
+            );
             if result.is_err() {
                 req.into_status_response(500)?.write_all(b"Could not stage configuration in NVS")?;
                 return Ok(());
